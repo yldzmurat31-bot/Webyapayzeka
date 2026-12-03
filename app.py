@@ -135,7 +135,7 @@ window.onerror = function(msg, url, line) {
     c.appendChild(d);
   }
 };
-var S_KEY = "wyz_s_v4", A_KEY = "wyz_a_v4";
+var S_KEY = "wyz_s_v5", A_KEY = "wyz_a_v5";
 var att = null, list = [], curId = null;
 function g(k){ try{ return localStorage.getItem(k); }catch(_){ return null; } }
 function s(k,v){ try{ localStorage.setItem(k,v); }catch(_){} }
