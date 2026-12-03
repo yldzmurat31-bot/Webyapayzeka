@@ -199,11 +199,13 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         attachedData = {
           kind: "text",
           name: file.name,
-          text: String((e && e.target && e.target.result) || "")
-        };
-        showAttachment(file.name);
+                  text: String((e && e.target && e.target.result) || "")
       };
-      reader.readAsText(file, "UTF-8");
+      showAttachment(file.name);
+    };
+    reader.readAsText(file, "UTF-8");
+  }
+  
     }
     event.target.value = "";
   }
