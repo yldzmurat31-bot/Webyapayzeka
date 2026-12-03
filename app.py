@@ -101,6 +101,30 @@ HTML_TEMPLATE = """
     background: #0f172a; color: #fff; font-size: 14px;
   }
 
+  /* ---- Kod blokları ve kopyalama ---- */
+  .md-line { min-height: 1em; }
+  .md-h { font-weight: bold; font-size: 16px; margin: 8px 0 4px 0; }
+  .inline-code {
+    background: #0b1220; border: 1px solid #334155; border-radius: 4px;
+    padding: 0 5px; font-family: monospace; font-size: 13px;
+  }
+  .code-block {
+    background: #0b1220; border: 1px solid #334155; border-radius: 8px;
+    margin: 8px 0; overflow: hidden; white-space: normal; max-width: 100%;
+  }
+  .code-head {
+    display: flex; justify-content: space-between; align-items: center;
+    background: #1e293b; padding: 4px 8px; border-bottom: 1px solid #334155;
+  }
+  .code-lang { font-size: 12px; color: #94a3b8; }
+  .code-copy {
+    background: #0ea5e9; color: #fff; border: none; border-radius: 6px;
+    padding: 4px 10px; font-size: 12px; font-weight: bold; cursor: pointer;
+  }
+  .code-block pre {
+    margin: 0; padding: 10px; overflow-x: auto; white-space: pre;
+    font-family: monospace; font-size: 13px; line-height: 1.4; color: #e2e8f0;
+  }
   /* ---- Çoklu dosya etiketleri ---- */
   #attachment-list { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; max-height: 90px; overflow-y: auto; }
   .att-chip {
@@ -289,11 +313,140 @@ async function handleFileSelect(event) {
   renderAttachments();
 }
 
+const NL = String.fromCharCode(10);
+
+function fallbackCopy(text, done) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  try { document.execCommand("copy"); done(); } catch (_) { alert("Kopyalanamadı."); }
+  document.body.removeChild(ta);
+}
+
+function copyText(text, btn) {
+  const done = () => {
+    btn.textContent = "✓ Kopyalandı";
+    setTimeout(() => { btn.textContent = "📋 Kopyala"; }, 1500);
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+
+function addInline(parent, line) {
+  let i = 0, buf = "";
+  const flush = () => {
+    if (buf) { parent.appendChild(document.createTextNode(buf)); buf = ""; }
+  };
+  while (i < line.length) {
+    if (line.startsWith("**", i)) {
+      const j = line.indexOf("**", i + 2);
+      if (j > i + 2) {
+        flush();
+        const b = document.createElement("strong");
+        b.textContent = line.slice(i + 2, j);
+        parent.appendChild(b);
+        i = j + 2;
+        continue;
+      }
+    }
+    if (line[i] === "`") {
+      const j = line.indexOf("`", i + 1);
+      if (j > i + 1) {
+        flush();
+        const c = document.createElement("code");
+        c.className = "inline-code";
+        c.textContent = line.slice(i + 1, j);
+        parent.appendChild(c);
+        i = j + 1;
+        continue;
+      }
+    }
+    buf += line[i];
+    i++;
+  }
+  flush();
+}
+
+function renderTextBlock(parent, text) {
+  text.split(NL).forEach((line) => {
+    const div = document.createElement("div");
+    div.className = "md-line";
+    const m = line.trimStart();
+    if (m.startsWith("### ") || m.startsWith("## ") || m.startsWith("# ")) {
+      div.className = "md-line md-h";
+      addInline(div, m.slice(m.indexOf(" ") + 1));
+    } else if (m.startsWith("* ") || m.startsWith("- ")) {
+      addInline(div, "• " + m.slice(2));
+    } else {
+      addInline(div, line);
+    }
+    parent.appendChild(div);
+  });
+}
+
+function renderCodeBlock(parent, lang, code) {
+  const box = document.createElement("div");
+  box.className = "code-block";
+  const head = document.createElement("div");
+  head.className = "code-head";
+  const label = document.createElement("span");
+  label.className = "code-lang";
+  label.textContent = lang || "kod";
+  const btn = document.createElement("button");
+  btn.className = "code-copy";
+  btn.textContent = "📋 Kopyala";
+  btn.onclick = () => copyText(code, btn);
+  head.appendChild(label);
+  head.appendChild(btn);
+  const pre = document.createElement("pre");
+  const codeEl = document.createElement("code");
+  codeEl.textContent = code;
+  pre.appendChild(codeEl);
+  box.appendChild(head);
+  box.appendChild(pre);
+  parent.appendChild(box);
+}
+
+function renderRich(container, text) {
+  const segments = text.split("```");
+  // Kapanmamış son kod bloğu varsa düz metin say
+  const closedCount = (segments.length % 2 === 1) ? segments.length : segments.length - 1;
+  segments.forEach((seg, idx) => {
+    if (idx % 2 === 0 || idx >= closedCount) {
+      const t = (idx % 2 === 1) ? "```" + seg : seg;
+      let tt = t;
+      while (tt.startsWith(NL)) tt = tt.slice(1);
+      while (tt.endsWith(NL)) tt = tt.slice(0, -1);
+      if (tt.trim() !== "") renderTextBlock(container, tt);
+      return;
+    }
+    let lang = "";
+    let code = seg;
+    const nl = seg.indexOf(NL);
+    if (nl >= 0) {
+      const first = seg.slice(0, nl).trim();
+      if (first.length <= 20 && first.indexOf(" ") === -1) {
+        lang = first;
+        code = seg.slice(nl + 1);
+      }
+    }
+    while (code.endsWith(NL)) code = code.slice(0, -1);
+    renderCodeBlock(container, lang, code);
+  });
+}
+
 function appendMessage(role, text, metaText = "") {
   const chat = document.getElementById("chat");
   const div = document.createElement("div");
   div.className = "msg " + role;
-  div.textContent = text;
+  if (role === "bot") { renderRich(div, text); } else { div.textContent = text; }
   if (metaText) {
     const meta = document.createElement("div");
     meta.className = "meta";
@@ -440,7 +593,7 @@ async function deleteChat(id) {
 // Sayfa açılınca mevcut sohbeti geri yükle
 (async function restoreCurrent() {
   try {
-    const res = await fetch("/chats");
+   const res = await fetch("/chats");
     const data = await res.json();
     currentChatId = data.current;
     if (data.current) await openChat(data.current);
@@ -888,5 +1041,4 @@ def chat():
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port)
-   
+    app.run(host="0.0.0.0", port=port) 
