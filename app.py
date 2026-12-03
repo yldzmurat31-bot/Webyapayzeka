@@ -89,6 +89,25 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 </style>
 </head>
 <body>
+  <div id="err-box" style="display:none;background:#991b1b;color:#fff;padding:10px 12px;font-size:12px;border-bottom:2px solid #fca5a5;word-break:break-word;z-index:9999;"></div>
+  <script>
+    (function() {
+      function showErr(msg) {
+        var box = document.getElementById("err-box");
+        if (!box) return;
+        box.style.display = "block";
+        box.textContent = "HATA: " + msg;
+      }
+      window.addEventListener("error", function(e) {
+        showErr((e.message || "Bilinmeyen hata") + " | Satır: " + (e.lineno || "?") + ":" + (e.colno || "?"));
+      });
+      window.addEventListener("unhandledrejection", function(e) {
+        var r = e.reason;
+        showErr("Promise hatası: " + (r && r.message ? r.message : String(r)));
+      });
+    })();
+  </script>
+  
   <header>
     <h1>Webyapayzeka</h1>
     <div class="h-actions">
