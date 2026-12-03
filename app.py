@@ -513,8 +513,13 @@ window.addEventListener("unhandledrejection", function(ev) {
               
     body: JSON.stringify(payload)
   })
-  
-    .then(function(res) {
+      .then(function(res) {
+      return res.text().then(function(rawText) {
+        return { ok: res.ok, status: res.status, rawText: rawText };
+      });
+    })
+    
+    
       return res.text().then(function(rawText) {
         return { ok: res.ok, status: res.status, rawText: rawText };
       });
