@@ -206,9 +206,17 @@ async function sendMsg() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
-    const data = await res.json();
-    if (data.error) {
-      appendMessage("bot", "Hata: " + data.error);
+    const rawText = await res.text();
+    let data;
+    try {
+      data = JSON.parse(rawText);
+    } catch (_) {
+      appendMessage("bot", "Sunucu JSON dışı yanıt döndürdü (HTTP " + res.status + ").");
+      return;
+    }
+
+    if (!res.ok || data.error) {
+      appendMessage("bot", "Hata: " + (data.error || ("HTTP " + res.status)));
     } else {
       appendMessage("bot", data.reply, "Model: " + data.model);
     }
@@ -260,68 +268,70 @@ def clear():
 
 @app.route("/chat", methods=["POST"])
 def chat():
-    if not client:
-        return jsonify({"error": "GEMINI_API_KEY tanımlı değil."}), 500
+    try:
+        if not client:
+            return jsonify({"error": "GEMINI_API_KEY tanımlı değil."}), 500
 
-    body = request.get_json(silent=True) or {}
-    user_msg = (body.get("message") or "").strip()
-    attachment = body.get("attachment")
+        body = request.get_json(silent=True) or {}
+        user_msg = (body.get("message") or "").strip()
+        attachment = body.get("attachment")
 
-    found_urls = URL_PATTERN.findall(user_msg)
-    has_url = len(found_urls) > 0
-    model_candidates = PRO_MODELS if has_url else STANDARD_MODELS
+        found_urls = URL_PATTERN.findall(user_msg)
+        has_url = len(found_urls) > 0
+        model_candidates = PRO_MODELS if has_url else STANDARD_MODELS
 
-    enriched_text = user_msg
-    if has_url:
-        for u in found_urls[:2]:
-            enriched_text += fetch_url_summary(u)
+        enriched_text = user_msg
+        if has_url:
+            for u in found_urls[:2]:
+                enriched_text += fetch_url_summary(u)
 
-    parts = []
-    if attachment and isinstance(attachment, dict):
-        kind = attachment.get("kind")
-        if kind == "image" and attachment.get("data"):
-            try:
-                raw_bytes = base64.b64decode(attachment["data"])
-                parts.append(
-                    types.Part.from_bytes(
-                        data=raw_bytes,
-                        mime_type=attachment.get("mime_type") or "image/jpeg"
+        parts = []
+        if attachment and isinstance(attachment, dict):
+            kind = attachment.get("kind")
+            if kind == "image" and attachment.get("data"):
+                try:
+                    raw_bytes = base64.b64decode(attachment["data"])
+                    parts.append(
+                        types.Part.from_bytes(
+                            data=raw_bytes,
+                            mime_type=attachment.get("mime_type") or "image/jpeg"
+                        )
                     )
+                except Exception as e:
+                    return jsonify({"error": f"Görsel işlenemedi: {str(e)}"}), 400
+            elif kind == "text" and attachment.get("text"):
+                enriched_text += f"\n\n[Dosya İçeriği - {attachment.get('name', 'dosya')}]:\n{attachment['text']}"
+
+        if enriched_text:
+            parts.append(types.Part.from_text(text=enriched_text))
+
+        if not parts:
+            return jsonify({"error": "Boş mesaj gönderilemez."}), 400
+
+        contents = list(HISTORY)
+        contents.append(types.Content(role="user", parts=parts))
+
+        last_error = None
+        for model_name in model_candidates:
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
                 )
+                reply_text = response.text or "Yanıt üretilemedi."
+                HISTORY.append(types.Content(role="user", parts=[types.Part.from_text(text=user_msg or "[Ek]")]))
+                HISTORY.append(types.Content(role="model", parts=[types.Part.from_text(text=reply_text)]))
+                if len(HISTORY) > 12:
+                    del HISTORY[:-12]
+                return jsonify({"reply": reply_text, "model": model_name})
             except Exception as e:
-                return jsonify({"error": f"Görsel işlenemedi: {str(e)}"}), 400
-        elif kind == "text" and attachment.get("text"):
-            enriched_text += f"\n\n[Dosya İçeriği - {attachment.get('name', 'dosya')}]:\n{attachment['text']}"
+                last_error = str(e)
+                continue
 
-    if enriched_text:
-        parts.append(enriched_text)
-
-    if not parts:
-        return jsonify({"error": "Boş mesaj gönderilemez."}), 400
-
-    contents = list(HISTORY)
-    contents.append(types.Content(role="user", parts=parts))
-
-    last_error = None
-    for model_name in model_candidates:
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=contents,
-            )
-            reply_text = response.text or "Yanıt üretilemedi."
-            HISTORY.append(types.Content(role="user", parts=[types.Part.from_text(text=user_msg or "[Ek]")]))
-            HISTORY.append(types.Content(role="model", parts=[types.Part.from_text(text=reply_text)]))
-            if len(HISTORY) > 12:
-                del HISTORY[:-12]
-            return jsonify({"reply": reply_text, "model": model_name})
-        except Exception as e:
-            last_error = str(e)
-            continue
-
-    return jsonify({"error": f"Tüm modeller başarısız oldu: {last_error}"}), 500
+        return jsonify({"error": f"Tüm modeller başarısız oldu: {last_error}"}), 500
+    except Exception as e:
+        return jsonify({"error": f"Sunucu hatası: {str(e)}"}), 500
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
-            
