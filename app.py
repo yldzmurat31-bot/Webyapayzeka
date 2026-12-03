@@ -27,6 +27,7 @@ PRO_MODELS = [
 ]
 
 MAX_HISTORY_TOKENS = 850_000
+HISTORY = []
 
 HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="tr">
@@ -38,65 +39,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   * { box-sizing: border-box; font-family: Arial, sans-serif; }
   body {
     margin: 0; background: #0f172a; color: #f8fafc;
-    display: flex; flex-direction: column; height: 100dvh; overflow: hidden;
-  }
-  #error-banner {
-    display: none; background: #7f1d1d; color: #fecaca;
-    border-bottom: 2px solid #ef4444; padding: 10px 12px;
-    font-size: 12px; line-height: 1.4; word-break: break-word; z-index: 999;
-  }
-  #error-banner .err-top {
-    display: flex; justify-content: space-between; align-items: center;
-    gap: 8px; margin-bottom: 4px; font-weight: bold;
-  }
-  #error-clear {
-    background: #ef4444; color: #fff; border: none; border-radius: 6px;
-    padding: 3px 8px; font-size: 11px; cursor: pointer;
+    display: flex; flex-direction: column; height: 100dvh;
   }
   header {
     padding: 12px 14px; background: #1e293b; border-bottom: 1px solid #334155;
     display: flex; justify-content: space-between; align-items: center; gap: 8px;
   }
-  .header-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
-  header h1 {
-    margin: 0; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  #drawer-backdrop {
-    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 30;
-  }
-  #drawer {
-    position: fixed; top: 0; left: -290px; width: 280px; max-width: 82vw; height: 100dvh;
-    background: #1e293b; border-right: 1px solid #334155; z-index: 40;
-    display: flex; flex-direction: column; transition: left 0.2s ease;
-  }
-  #drawer.open { left: 0; }
-  .drawer-top {
-    padding: 12px; border-bottom: 1px solid #334155; display: flex; flex-direction: column; gap: 8px;
-  }
-  .btn-new-chat {
-    background: #2563eb; color: #fff; border: none; border-radius: 8px;
-    padding: 10px 12px; font-weight: bold; cursor: pointer; text-align: left; font-size: 14px;
-  }
-  .drawer-section-title {
-    padding: 10px 14px 6px; font-size: 12px; color: #94a3b8; font-weight: bold;
-  }
-  #session-list {
-    flex: 1; overflow-y: auto; padding: 4px 8px 12px; display: flex; flex-direction: column; gap: 6px;
-  }
-  .session-item {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    padding: 9px 10px; border-radius: 8px; background: #0f172a; border: 1px solid #334155;
-    cursor: pointer; font-size: 13px;
-  }
-  .session-item.active { border-color: #38bdf8; background: #172554; }
-  .session-title {
-    flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  .session-del {
-    background: transparent; color: #f87171; border: none; cursor: pointer;
-    font-size: 14px; padding: 2px 6px; border-radius: 6px;
-  }
-  .session-del:hover { background: #334155; }
+  header h1 { margin: 0; font-size: 16px; }
+  .h-actions { display: flex; gap: 8px; }
   #chat {
     flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px;
   }
@@ -128,7 +78,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     border: none; border-radius: 8px; padding: 10px 12px; cursor: pointer;
     font-weight: bold; color: #fff; background: #334155;
   }
-  .btn-menu { padding: 8px 11px; font-size: 16px; background: #334155; }
+  .btn-download { background: #2563eb; }
   .btn-plus { font-size: 18px; padding: 8px 13px; background: #0ea5e9; }
   .btn-send { background: #16a34a; }
   .btn-clear { background: #dc2626; }
@@ -137,477 +87,181 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     background: #0f172a; color: #fff; font-size: 14px;
   }
 </style>
-<script>
-function showErrorBox(detailText) {
-  try {
-    var banner = document.getElementById("error-banner");
-    var body = document.getElementById("error-text");
-    if (banner && body) {
-      banner.style.display = "block";
-      body.textContent = (body.textContent ? body.textContent + "\\n----------------\\n" : "") + detailText;
-    }
-  } catch (_) {}
-}
-
-window.addEventListener("error", function(ev) {
-  var msg = ev && ev.message ? ev.message : String(ev);
-  var src = ev && ev.filename ? ev.filename : "";
-  var line = ev && ev.lineno ? ev.lineno : "?";
-  var col = ev && ev.colno ? ev.colno : "?";
-  showErrorBox("JS Hata: " + msg + " | Satır: " + line + ":" + col + (src ? " | Kaynak: " + src : ""));
-});
-
-window.addEventListener("unhandledrejection", function(ev) {
-  var reason = ev && ev.reason ? (ev.reason.stack || ev.reason.message || String(ev.reason)) : "Bilinmeyen promise hatası";
-  showErrorBox("Promise Hatası: " + reason);
-});
-</script>
 </head>
 <body>
-  <div id="error-banner">
-    <div class="err-top">
-      <span>⚠️ Hata Yakalandı</span>
-      <button type="button" id="error-clear">Kapat</button>
-    </div>
-    <div id="error-text"></div>
-  </div>
-
-  <div id="drawer-backdrop"></div>
-  <aside id="drawer">
-    <div class="drawer-top">
-      <button type="button" id="btn-new-chat" class="btn-new-chat">+ Yeni sohbet</button>
-    </div>
-    <div class="drawer-section-title">Sohbetler</div>
-    <div id="session-list"></div>
-  </aside>
-
   <header>
-    <div class="header-left">
-      <button type="button" id="btn-menu" class="btn btn-menu" title="Sohbetler">☰</button>
-      <h1 id="current-title">Webyapayzeka</h1>
+    <h1>Webyapayzeka</h1>
+    <div class="h-actions">
+      <button type="button" class="btn btn-download" onclick="downloadTxt()">İndir</button>
+      <button type="button" class="btn btn-clear" onclick="clearChat()">Temizle</button>
     </div>
-    <button type="button" id="btn-clear" class="btn btn-clear">Temizle</button>
   </header>
 
   <div id="chat"></div>
 
   <div id="plus-menu">
-    <button type="button" id="opt-camera">📷 Kamera</button>
-    <button type="button" id="opt-gallery">🖼️ Galeri</button>
-    <button type="button" id="opt-file">📄 Dosya</button>
+    <button type="button" onclick="triggerInput('camera')">📷 Kamera</button>
+    <button type="button" onclick="triggerInput('gallery')">🖼️ Galeri</button>
+    <button type="button" onclick="triggerInput('file')">📄 Dosya</button>
   </div>
 
-  <input type="file" id="input-camera" accept="image/*" capture="environment" style="display:none" />
-  <input type="file" id="input-gallery" accept="image/*" style="display:none" />
-  <input type="file" id="input-file" accept=".txt,.md,.csv,.json,.py,.html,.log" style="display:none" />
+  <input type="file" id="input-camera" accept="image/*" capture="environment" style="display:none" onchange="handleFileSelect(event)" />
+  <input type="file" id="input-gallery" accept="image/*" style="display:none" onchange="handleFileSelect(event)" />
+  <input type="file" id="input-file" accept=".txt,.md,.csv,.json,.py,.html,.log" style="display:none" onchange="handleFileSelect(event)" />
 
   <div id="attachment-bar">
     <span id="attachment-name"></span>
-    <button type="button" id="btn-remove-att" class="btn" style="padding:4px 8px;font-size:11px;background:#dc2626">Kaldır</button>
+    <button type="button" class="btn" style="padding:4px 8px;font-size:11px;background:#dc2626" onclick="clearAttachment()">Kaldır</button>
   </div>
 
   <footer>
-    <button type="button" id="btn-plus" class="btn btn-plus">+</button>
-    <input type="text" id="prompt" placeholder="Mesajını veya linkini yaz..." />
-    <button type="button" id="btn-send" class="btn btn-send">Gönder</button>
+    <button type="button" class="btn btn-plus" onclick="togglePlusMenu()">+</button>
+    <input type="text" id="prompt" placeholder="Mesajını veya linkini yaz..." onkeydown="if(event.key==='Enter') sendMsg()" />
+    <button type="button" class="btn btn-send" onclick="sendMsg()">Gönder</button>
   </footer>
 
 <script>
-(function() {
-  var STORAGE_KEY = "webyapayzeka_sessions_v1";
-  var ACTIVE_KEY = "webyapayzeka_active_session_v1";
+let attachedData = null;
+const chatEntries = [];
 
-  var attachedData = null;
-  var sessions = [];
-  var activeSessionId = null;
+function togglePlusMenu() {
+  const menu = document.getElementById("plus-menu");
+  menu.style.display = (menu.style.display === "flex") ? "none" : "flex";
+}
 
-  function safeBind(id, eventName, handler) {
-    var el = document.getElementById(id);
-    if (!el) {
-      showErrorBox("Eksik element: #" + id);
-      return;
-    }
-    el.addEventListener(eventName, function(e) {
-      try {
-        handler(e);
-      } catch (err) {
-        showErrorBox("Tuş/Olay Hatası (#" + id + " -> " + eventName + "): " + (err && (err.stack || err.message) ? (err.stack || err.message) : String(err)));
-      }
-    });
-  }
+function triggerInput(kind) {
+  document.getElementById("plus-menu").style.display = "none";
+  document.getElementById("input-" + kind).click();
+}
 
-  function loadSessions() {
-    try {
-      var raw = localStorage.getItem(STORAGE_KEY);
-      sessions = raw ? JSON.parse(raw) : [];
-      if (!Array.isArray(sessions)) sessions = [];
-    } catch (_) {
-      sessions = [];
-    }
+function clearAttachment() {
+  attachedData = null;
+  document.getElementById("attachment-bar").style.display = "none";
+  document.getElementById("attachment-name").textContent = "";
+}
 
-    try {
-      activeSessionId = localStorage.getItem(ACTIVE_KEY);
-    } catch (_) {
-      activeSessionId = null;
-    }
+function handleFileSelect(event) {
+  const file = event.target.files[0];
+  if (!file) return;
 
-    if (!sessions.length) {
-      createNewSession(false);
-    } else if (!sessions.some(function(s) { return s.id === activeSessionId; })) {
-      activeSessionId = sessions[0].id;
-      try { localStorage.setItem(ACTIVE_KEY, activeSessionId); } catch (_) {}
-    }
-    renderSessions();
-    renderCurrentChat();
-  }
-
-  function saveSessions() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
-      if (activeSessionId) {
-        localStorage.setItem(ACTIVE_KEY, activeSessionId);
-      }
-    } catch (e) {
-      showErrorBox("Kayıt alanı dolu veya erişilemiyor: " + (e && e.message ? e.message : String(e)));
-    }
-  }
-
-  function getActiveSession() {
-    for (var i = 0; i < sessions.length; i++) {
-      if (sessions[i].id === activeSessionId) return sessions[i];
-    }
-    return null;
-  }
-
-  function createNewSession(shouldCloseDrawer) {
-    var id = "s_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
-    var newSession = {
-      id: id,
-      title: "Yeni sohbet",
-      updatedAt: Date.now(),
-      messages: [],
-      turns: []
-    };
-    sessions.unshift(newSession);
-    activeSessionId = id;
-    saveSessions();
-    renderSessions();
-    renderCurrentChat();
-    if (shouldCloseDrawer) closeDrawer();
-  }
-
-  function selectSession(id) {
-    if (!sessions.some(function(s) { return s.id === id; })) return;
-    activeSessionId = id;
-    saveSessions();
-    renderSessions();
-    renderCurrentChat();
-    closeDrawer();
-  }
-
-  function deleteSession(event, id) {
-    if (event) {
-      event.preventDefault();
-      event.stopPropagation();
-    }
-    sessions = sessions.filter(function(s) { return s.id !== id; });
-    if (!sessions.length) {
-      createNewSession(false);
-      return;
-    }
-    if (activeSessionId === id) {
-      activeSessionId = sessions[0].id;
-    }
-    saveSessions();
-    renderSessions();
-    renderCurrentChat();
-  }
-
-  function openDrawer() {
-    var drawer = document.getElementById("drawer");
-    var backdrop = document.getElementById("drawer-backdrop");
-    if (drawer) drawer.classList.add("open");
-    if (backdrop) backdrop.style.display = "block";
-    renderSessions();
-  }
-
-  function closeDrawer() {
-    var drawer = document.getElementById("drawer");
-    var backdrop = document.getElementById("drawer-backdrop");
-    var menu = document.getElementById("plus-menu");
-    if (drawer) drawer.classList.remove("open");
-    if (backdrop) backdrop.style.display = "none";
-    if (menu) menu.style.display = "none";
-  }
-
-  function renderSessions() {
-    var list = document.getElementById("session-list");
-    if (!list) return;
-    list.innerHTML = "";
-    for (var i = 0; i < sessions.length; i++) {
-      (function(s) {
-        var item = document.createElement("div");
-        item.className = "session-item" + (s.id === activeSessionId ? " active" : "");
-        item.addEventListener("click", function() { selectSession(s.id); });
-
-        var title = document.createElement("div");
-        title.className = "session-title";
-        title.textContent = s.title || "Yeni sohbet";
-
-        var delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "session-del";
-        delBtn.title = "Sil";
-        delBtn.textContent = "🗑";
-        delBtn.addEventListener("click", function(ev) { deleteSession(ev, s.id); });
-
-        item.appendChild(title);
-        item.appendChild(delBtn);
-        list.appendChild(item);
-      })(sessions[i]);
-    }
-  }
-
-  function renderCurrentChat() {
-    var s = getActiveSession();
-    var chat = document.getElementById("chat");
-    var titleEl = document.getElementById("current-title");
-    if (chat) chat.innerHTML = "";
-    if (!s) {
-      if (titleEl) titleEl.textContent = "Webyapayzeka";
-      return;
-    }
-    if (titleEl) titleEl.textContent = s.title || "Webyapayzeka";
-    var msgs = Array.isArray(s.messages) ? s.messages : [];
-    for (var i = 0; i < msgs.length; i++) {
-      appendMessageDOM(msgs[i].role, msgs[i].text, msgs[i].meta || "");
-    }
-  }
-
-  function togglePlusMenu() {
-    var menu = document.getElementById("plus-menu");
-    if (!menu) return;
-    menu.style.display = (menu.style.display === "flex") ? "none" : "flex";
-  }
-
-  function triggerInput(kind) {
-    var menu = document.getElementById("plus-menu");
-    if (menu) menu.style.display = "none";
-    var inp = document.getElementById("input-" + kind);
-    if (inp) inp.click();
-  }
-
-  function clearAttachment() {
-    attachedData = null;
-    var bar = document.getElementById("attachment-bar");
-    var nm = document.getElementById("attachment-name");
-    if (bar) bar.style.display = "none";
-    if (nm) nm.textContent = "";
-  }
-
-  function handleFileSelect(event) {
-    var files = event && event.target ? event.target.files : null;
-    var file = files && files[0] ? files[0] : null;
-    if (!file) return;
-
-    var reader = new FileReader();
-    reader.onerror = function() {
-      showErrorBox("Dosya okuma hatası: " + file.name);
-    };
-
-    if (file.type && file.type.indexOf("image/") === 0) {
-      reader.onload = function(e) {
-        var resStr = String(e.target.result || "");
-        var commaIdx = resStr.indexOf(",");
-        attachedData = {
-          kind: "image",
-          name: file.name,
-          mime_type: file.type || "image/jpeg",
-          data: commaIdx >= 0 ? resStr.slice(commaIdx + 1) : resStr
-        };
-        showAttachment(file.name);
+  const reader = new FileReader();
+  if (file.type.startsWith("image/")) {
+    reader.onload = function(e) {
+      const base64Clean = e.target.result.split(",")[1];
+      attachedData = {
+        kind: "image",
+        name: file.name,
+        mime_type: file.type || "image/jpeg",
+        data: base64Clean
       };
-      reader.readAsDataURL(file);
+      showAttachment(file.name);
+    };
+    reader.readAsDataURL(file);
+  } else {
+    reader.onload = function(e) {
+      attachedData = {
+        kind: "text",
+        name: file.name,
+        text: e.target.result
+      };
+      showAttachment(file.name);
+    };
+    reader.readAsText(file, "UTF-8");
+  }
+  event.target.value = "";
+}
+
+function showAttachment(name) {
+  document.getElementById("attachment-name").textContent = "Ekli: " + name;
+  document.getElementById("attachment-bar").style.display = "flex";
+}
+
+function appendMessage(role, text, metaText = "") {
+  const chat = document.getElementById("chat");
+  const div = document.createElement("div");
+  div.className = "msg " + role;
+  div.textContent = text;
+  if (metaText) {
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = metaText;
+    div.appendChild(meta);
+  }
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+  chatEntries.push({ role, text });
+}
+
+function downloadTxt() {
+  if (!chatEntries.length) return;
+  const lines = chatEntries.map(item => {
+    const speaker = item.role === "user" ? "Sen" : "Webyapayzeka";
+    return speaker + ":\n" + item.text;
+  });
+  const blob = new Blob([lines.join("\n\n----------------------------------------\n\n")], {
+    type: "text/plain;charset=utf-8"
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  link.href = url;
+  link.download = "webyapayzeka_" + stamp + ".txt";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function sendMsg() {
+  const input = document.getElementById("prompt");
+  const text = input.value.trim();
+  if (!text && !attachedData) return;
+
+  const userLabel = attachedData ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]") : text;
+  appendMessage("user", userLabel);
+
+  const payload = {
+    message: text,
+    attachment: attachedData
+  };
+
+  input.value = "";
+  clearAttachment();
+
+  try {
+    const res = await fetch("/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const rawText = await res.text();
+    let data;
+    try {
+      data = JSON.parse(rawText);
+    } catch (_) {
+      appendMessage("bot", "Sunucu JSON dışı yanıt döndürdü (HTTP " + res.status + ").");
+      return;
+    }
+
+    if (!res.ok || data.error) {
+      appendMessage("bot", "Hata: " + (data.error || ("HTTP " + res.status)));
     } else {
-      reader.onload = function(e) {
-        attachedData = {
-          kind: "text",
-          name: file.name,
-          text: String(e.target.result || "")
-        };
-        showAttachment(file.name);
-      };
-      reader.readAsText(file, "UTF-8");
+      appendMessage("bot", data.reply, "Model: " + data.model);
     }
-    event.target.value = "";
+  } catch (err) {
+    appendMessage("bot", "Bağlantı hatası: " + err.message);
   }
+}
 
-  function showAttachment(name) {
-    var bar = document.getElementById("attachment-bar");
-    var nm = document.getElementById("attachment-name");
-    if (nm) nm.textContent = "Ekli: " + name;
-    if (bar) bar.style.display = "flex";
-  }
-
-  function appendMessageDOM(role, text, metaText) {
-    var chat = document.getElementById("chat");
-    if (!chat) return;
-    var div = document.createElement("div");
-    div.className = "msg " + role;
-    div.textContent = text;
-    if (metaText) {
-      var meta = document.createElement("div");
-      meta.className = "meta";
-      meta.textContent = metaText;
-      div.appendChild(meta);
-    }
-    chat.appendChild(div);
-    chat.scrollTop = chat.scrollHeight;
-  }
-
-  function recordMessage(role, text, metaText) {
-    var s = getActiveSession();
-    if (!s) return;
-    s.messages = s.messages || [];
-    s.messages.push({ role: role, text: text, meta: metaText || "" });
-    if (role === "user" && (!s.title || s.title === "Yeni sohbet")) {
-      var cleanTitle = text.replace(/\[[^\]]+\]/g, "").trim() || text;
-      s.title = cleanTitle.slice(0, 36);
-      var titleEl = document.getElementById("current-title");
-      if (titleEl) titleEl.textContent = s.title;
-    }
-    s.updatedAt = Date.now();
-    saveSessions();
-    renderSessions();
-  }
-
-  function sendMsg() {
-    var input = document.getElementById("prompt");
-    if (!input) return;
-    var text = input.value.trim();
-    if (!text && !attachedData) return;
-
-    var s = getActiveSession();
-    if (!s) {
-      createNewSession(false);
-      s = getActiveSession();
-    }
-
-        var userLabel = attachedData ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]") : text;
-        
-    appendMessageDOM("user", userLabel, "");
-    recordMessage("user", userLabel, "");
-
-    var currentAttachment = attachedData;
-    var payload = {
-      message: text,
-      attachment: currentAttachment,
-      history: (s && Array.isArray(s.turns)) ? s.turns : []
-    };
-
-    input.value = "";
-    clearAttachment();
-
-    fetch("/chat", {
-          headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  })
-  .then(function(res) {
-    return res.text().then(function(rawText) {
-      return { ok: res.ok, status: res.status, rawText: rawText };
-    });
-  })
-  
-      return { ok: res.ok, status: res.status, rawText: rawText };
-    });
-  })
-  
-    .then(function(obj) {
-      var data;
-      try {
-        data = JSON.parse(obj.rawText);
-      } catch (_) {
-        var errMsg1 = "Sunucu JSON dışı yanıt döndürdü (HTTP " + obj.status + ").";
-        showErrorBox(errMsg1);
-        appendMessageDOM("bot", errMsg1, "");
-        recordMessage("bot", errMsg1, "");
-        return;
-      }
-
-      if (!obj.ok || data.error) {
-        var errMsg2 = "Hata: " + (data.error || ("HTTP " + obj.status));
-        showErrorBox(errMsg2);
-        appendMessageDOM("bot", errMsg2, "");
-        recordMessage("bot", errMsg2, "");
-      } else {
-        var meta = "Model: " + data.model;
-        appendMessageDOM("bot", data.reply, meta);
-        recordMessage("bot", data.reply, meta);
-
-        if (s) {
-          var storedUserText = currentAttachment && currentAttachment.kind === "text"
-            ? ((text ? text + "\n\n" : "") + "[Dosya İçeriği - " + currentAttachment.name + "]:\n" + currentAttachment.text)
-            : (text || (currentAttachment ? "[Görsel: " + currentAttachment.name + "]" : ""));
-          s.turns = s.turns || [];
-          s.turns.push({ role: "user", text: storedUserText });
-          s.turns.push({ role: "model", text: data.reply });
-          saveSessions();
-        }
-      }
-    })
-    .catch(function(err) {
-      var errMsg3 = "Bağlantı hatası: " + (err && err.message ? err.message : String(err));
-      showErrorBox(errMsg3);
-      appendMessageDOM("bot", errMsg3, "");
-      recordMessage("bot", errMsg3, "");
-    });
-  }
-
-  function clearCurrentChat() {
-    var s = getActiveSession();
-    if (s) {
-      s.messages = [];
-      s.turns = [];
-      s.title = "Yeni sohbet";
-      s.updatedAt = Date.now();
-      saveSessions();
-      renderSessions();
-      renderCurrentChat();
-    }
-    fetch("/clear", { method: "POST" }).catch(function() {});
-  }
-
-  safeBind("error-clear", "click", function() {
-    var banner = document.getElementById("error-banner");
-    var body = document.getElementById("error-text");
-    if (body) body.textContent = "";
-    if (banner) banner.style.display = "none";
-  });
-  safeBind("drawer-backdrop", "click", closeDrawer);
-  safeBind("btn-menu", "click", openDrawer);
-  safeBind("btn-new-chat", "click", function() { createNewSession(true); });
-  safeBind("btn-clear", "click", clearCurrentChat);
-  safeBind("btn-plus", "click", togglePlusMenu);
-  safeBind("opt-camera", "click", function() { triggerInput("camera"); });
-  safeBind("opt-gallery", "click", function() { triggerInput("gallery"); });
-  safeBind("opt-file", "click", function() { triggerInput("file"); });
-  safeBind("btn-remove-att", "click", clearAttachment);
-  safeBind("btn-send", "click", sendMsg);
-  safeBind("input-camera", "change", handleFileSelect);
-  safeBind("input-gallery", "change", handleFileSelect);
-  safeBind("input-file", "change", handleFileSelect);
-    safeBind("prompt", "keydown", function(e) {
-    if (e && e.key === "Enter") {
-      e.preventDefault();
-      sendMsg();
-    }
-  });
-
-  loadSessions();
-})();
+async function clearChat() {
+  await fetch("/clear", { method: "POST" });
+  document.getElementById("chat").innerHTML = "";
+  chatEntries.length = 0;
+}
 </script>
 </body>
-</html>"""
+</html>
+"""
 
 URL_PATTERN = re.compile(r"https?://[^\s<>'\"]+", re.IGNORECASE)
 
@@ -642,20 +296,9 @@ def estimate_tokens(contents_list) -> int:
                 total_chars += len(p.inline_data.data) // 2
     return max(1, total_chars // 3)
 
-def build_trimmed_history(raw_turns, max_tokens: int = MAX_HISTORY_TOKENS):
-    built = []
-    if not isinstance(raw_turns, list):
-        return built
-    for turn in raw_turns:
-        if not isinstance(turn, dict):
-            continue
-        role = turn.get("role")
-        txt = turn.get("text")
-        if role in ("user", "model") and isinstance(txt, str) and txt:
-            built.append(types.Content(role=role, parts=[types.Part.from_text(text=txt)]))
-    while len(built) > 2 and estimate_tokens(built) > max_tokens:
-        del built[:2]
-    return built
+def trim_history_to_budget(max_tokens: int = MAX_HISTORY_TOKENS):
+    while len(HISTORY) > 2 and estimate_tokens(HISTORY) > max_tokens:
+        del HISTORY[:2]
 
 @app.route("/")
 def index():
@@ -663,6 +306,7 @@ def index():
 
 @app.route("/clear", methods=["POST"])
 def clear():
+    HISTORY.clear()
     return jsonify({"ok": True})
 
 @app.route("/chat", methods=["POST"])
@@ -674,7 +318,6 @@ def chat():
         body = request.get_json(silent=True) or {}
         user_msg = (body.get("message") or "").strip()
         attachment = body.get("attachment")
-        client_history = body.get("history") or []
 
         found_urls = URL_PATTERN.findall(user_msg)
         has_url = len(found_urls) > 0
@@ -686,13 +329,17 @@ def chat():
                 enriched_text += fetch_url_summary(u)
 
         parts = []
+        history_user_parts = []
+
         if attachment and isinstance(attachment, dict):
             kind = attachment.get("kind")
             if kind == "image" and attachment.get("data"):
                 try:
                     raw_bytes = base64.b64decode(attachment["data"])
                     mime = attachment.get("mime_type") or "image/jpeg"
-                    parts.append(types.Part.from_bytes(data=raw_bytes, mime_type=mime))
+                    img_part = types.Part.from_bytes(data=raw_bytes, mime_type=mime)
+                    parts.append(img_part)
+                    history_user_parts.append(img_part)
                 except Exception as e:
                     return jsonify({"error": f"Görsel işlenemedi: {str(e)}"}), 400
             elif kind == "text" and attachment.get("text"):
@@ -701,11 +348,13 @@ def chat():
 
         if enriched_text:
             parts.append(types.Part.from_text(text=enriched_text))
+            history_user_parts.append(types.Part.from_text(text=enriched_text))
 
         if not parts:
             return jsonify({"error": "Boş mesaj gönderilemez."}), 400
 
-        contents = build_trimmed_history(client_history, MAX_HISTORY_TOKENS)
+        trim_history_to_budget(MAX_HISTORY_TOKENS)
+        contents = list(HISTORY)
         contents.append(types.Content(role="user", parts=parts))
 
         last_error = None
@@ -716,6 +365,9 @@ def chat():
                     contents=contents,
                 )
                 reply_text = response.text or "Yanıt üretilemedi."
+                HISTORY.append(types.Content(role="user", parts=history_user_parts))
+                HISTORY.append(types.Content(role="model", parts=[types.Part.from_text(text=reply_text)]))
+                trim_history_to_budget(MAX_HISTORY_TOKENS)
                 return jsonify({"reply": reply_text, "model": model_name})
             except Exception as e:
                 last_error = str(e)
