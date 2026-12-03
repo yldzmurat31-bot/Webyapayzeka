@@ -493,7 +493,8 @@ window.addEventListener("unhandledrejection", function(ev) {
       s = getActiveSession();
     }
 
-    var userLabel = attachedData ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]") : text;
+        var userLabel = attachedData ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]") : text;
+        
     appendMessageDOM("user", userLabel, "");
     recordMessage("user", userLabel, "");
 
