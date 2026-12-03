@@ -509,9 +509,10 @@ window.addEventListener("unhandledrejection", function(ev) {
 
     fetch("/chat", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    })
+          headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  })
+  
     .then(function(res) {
       return res.text().then(function(rawText) {
         return { ok: res.ok, status: res.status, rawText: rawText };
