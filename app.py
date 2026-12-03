@@ -162,7 +162,7 @@ HTML_TEMPLATE = """
 
   <input type="file" id="input-camera" accept="image/*" capture="environment" style="display:none" onchange="handleFileSelect(event)" />
   <input type="file" id="input-gallery" accept="image/*" style="display:none" onchange="handleFileSelect(event)" />
-  <input type="file" id="input-file" accept=".txt,.md,.csv,.json,.py,.html,.log" style="display:none" onchange="handleFileSelect(event)" />
+  <input type="file" id="input-file" accept=".pdf,.txt,.md,.csv,.json,.py,.html,.log,application/pdf,text/plain" style="display:none" onchange="handleFileSelect(event)" />
 
   <div id="attachment-bar">
     <span id="attachment-name"></span>
@@ -199,7 +199,19 @@ function handleFileSelect(event) {
   if (!file) return;
 
   const reader = new FileReader();
-  if (file.type.startsWith("image/")) {
+  const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+  if (isPdf) {
+    reader.onload = function(e) {
+      attachedData = {
+        kind: "pdf",
+        name: file.name,
+        mime_type: "application/pdf",
+        data: e.target.result.split(",")[1]
+      };
+      showAttachment(file.name);
+    };
+    reader.readAsDataURL(file);
+  } else if (file.type.startsWith("image/")) {
     reader.onload = function(e) {
       const base64Clean = e.target.result.split(",")[1];
       attachedData = {
@@ -213,11 +225,18 @@ function handleFileSelect(event) {
     reader.readAsDataURL(file);
   } else {
     reader.onload = function(e) {
-      attachedData = {
-        kind: "text",
-        name: file.name,
-        text: e.target.result
-      };
+      let content = e.target.result;
+      // UTF-8 değilse (ör. Windows-1254 Türkçe .txt) yedek kodlamayla tekrar oku
+      if (content.indexOf("\uFFFD") !== -1) {
+        const r2 = new FileReader();
+        r2.onload = function(e2) {
+          attachedData = { kind: "text", name: file.name, text: e2.target.result };
+          showAttachment(file.name);
+        };
+        r2.readAsText(file, "windows-1254");
+        return;
+      }
+      attachedData = { kind: "text", name: file.name, text: content };
       showAttachment(file.name);
     };
     reader.readAsText(file, "UTF-8");
@@ -558,18 +577,24 @@ def chat():
 
         if attachment and isinstance(attachment, dict):
             kind = attachment.get("kind")
-            if kind == "image" and attachment.get("data"):
+            if kind in ("image", "pdf") and attachment.get("data"):
                 try:
                     raw_bytes = base64.b64decode(attachment["data"])
-                    mime = attachment.get("mime_type") or "image/jpeg"
+                    if kind == "pdf":
+                        mime = "application/pdf"
+                    else:
+                        mime = attachment.get("mime_type") or "image/jpeg"
                     img_part = types.Part.from_bytes(data=raw_bytes, mime_type=mime)
                     parts.append(img_part)
                     history_user_parts.append(img_part)
                 except Exception as e:
-                    return jsonify({"error": f"Görsel işlenemedi: {str(e)}"}), 400
+                    return jsonify({"error": f"Dosya işlenemedi: {str(e)}"}), 400
             elif kind == "text" and attachment.get("text"):
                 file_block = f"\n\n[Dosya İçeriği - {attachment.get('name', 'dosya')}]:\n{attachment['text']}"
                 enriched_text += file_block
+
+        if not enriched_text and attachment and attachment.get("kind") == "pdf":
+            enriched_text = "Ekteki PDF dosyasını oku ve içeriğini özetle."
 
         if enriched_text:
             parts.append(types.Part.from_text(text=enriched_text))
@@ -598,7 +623,7 @@ def chat():
                     user_label = (user_msg + " [" + att_name + "]") if user_msg else "[" + att_name + "]"
                 else:
                     user_label = user_msg
-                save_exchange(user_label, enriched_text or "[Görsel gönderildi]", reply_text, model_name)
+                save_exchange(user_label, enriched_text or "[Görsel/dosya gönderildi]", reply_text, model_name)
                 return jsonify({"reply": reply_text, "model": model_name})
             except Exception as e:
                 last_error = str(e)
