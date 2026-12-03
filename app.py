@@ -1,5 +1,6 @@
 import os
 import re
+import base64
 from urllib.parse import urlparse
 import requests
 from bs4 import BeautifulSoup
@@ -8,320 +9,319 @@ from google import genai
 from google.genai import types
 
 app = Flask(__name__)
-client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
 
-# Otomatik geçiş yapılacak model listesi (sırayla denenir)
-MODELS = [
+api_key = os.environ.get("GEMINI_API_KEY")
+client = genai.Client(api_key=api_key) if api_key else None
+
+STANDARD_MODELS = [
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
-    "gemini-2.5-pro",
     "gemini-2.0-flash",
 ]
 
-# Konuşma geçmişini basitçe tutmak için liste (sayfa yenilenince veya sunucu uyuyunca sıfırlanır)
-chat_history = []
+PRO_MODELS = [
+    "gemini-2.5-pro",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+]
 
-TEXT_EXTENSIONS = (
-    ".txt", ".py", ".csv", ".json", ".md", ".log", ".xml", ".yaml", ".yml", ".html", ".css", ".js"
-)
+HISTORY = []
 
-URL_PATTERN = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
-
-HTML_PAGE = """
+HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="tr">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Web AI Asistanım</title>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Webyapayzeka</title>
 <style>
-  body { font-family: Arial, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 16px; }
-  #chat { max-width: 700px; margin: 0 auto 105px auto; display: flex; flex-direction: column; gap: 10px; }
-  .msg { padding: 12px 14px; border-radius: 12px; max-width: 85%; white-space: pre-wrap; word-break: break-word; }
-  .user { background: #2563eb; align-self: flex-end; }
-  .ai { background: #1e293b; align-self: flex-start; border: 1px solid #334155; }
+  * { box-sizing: border-box; font-family: Arial, sans-serif; }
+  body {
+    margin: 0; background: #0f172a; color: #f8fafc;
+    display: flex; flex-direction: column; height: 100vh;
+  }
+  header {
+    padding: 12px 16px; background: #1e293b; border-bottom: 1px solid #334155;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  header h1 { margin: 0; font-size: 16px; }
+  #chat {
+    flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .msg {
+    max-width: 85%; padding: 10px 12px; border-radius: 12px;
+    white-space: pre-wrap; word-wrap: break-word; line-height: 1.4;
+  }
+  .user { align-self: flex-end; background: #2563eb; color: #fff; }
+  .bot { align-self: flex-start; background: #1e293b; border: 1px solid #334155; }
   .meta { font-size: 11px; color: #94a3b8; margin-top: 6px; }
-  .attach-badge { display: inline-block; font-size: 12px; background: rgba(15, 23, 42, 0.45); padding: 4px 8px; border-radius: 6px; margin-bottom: 6px; }
-  .bar { position: fixed; bottom: 0; left: 0; right: 0; background: #0f172a; padding: 10px; display: flex; gap: 8px; justify-content: center; align-items: center; border-top: 1px solid #1e293b; }
-  input[type="text"], #inp { flex: 1; max-width: 500px; padding: 12px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: white; }
-  button { padding: 12px 14px; border-radius: 8px; border: none; background: #2563eb; color: white; font-weight: bold; cursor: pointer; }
-  .plus-btn { background: #334155; font-size: 18px; line-height: 1; padding: 10px 14px; }
-  .clear { background: #475569; }
-  #attachmentPreview { position: fixed; bottom: 64px; left: 50%; transform: translateX(-50%); background: #1e293b; border: 1px solid #334155; padding: 6px 12px; border-radius: 8px; font-size: 12px; color: #e2e8f0; display: none; gap: 8px; align-items: center; max-width: 92%; z-index: 20; }
-  #attachmentPreview button { padding: 2px 8px; font-size: 12px; background: #ef4444; }
-  .menu-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); display: none; z-index: 30; }
-  .picker-menu { position: fixed; bottom: 0; left: 0; right: 0; background: #1e293b; border-top-left-radius: 16px; border-top-right-radius: 16px; padding: 16px; display: none; flex-direction: column; gap: 10px; z-index: 40; }
-  .picker-item { background: #0f172a; color: #f8fafc; border: 1px solid #334155; padding: 14px; border-radius: 10px; text-align: left; font-size: 15px; display: flex; align-items: center; gap: 10px; }
-  .picker-cancel { background: #475569; text-align: center; justify-content: center; }
+  #attachment-bar {
+    display: none; padding: 6px 12px; background: #1e293b; border-top: 1px solid #334155;
+    font-size: 12px; color: #cbd5e1; align-items: center; justify-content: space-between;
+  }
+  #plus-menu {
+    display: none; position: fixed; bottom: 68px; left: 12px;
+    background: #1e293b; border: 1px solid #475569; border-radius: 10px;
+    padding: 6px; flex-direction: column; gap: 4px; z-index: 20;
+  }
+  #plus-menu button {
+    background: #334155; color: #fff; border: none; padding: 8px 12px;
+    border-radius: 8px; text-align: left; cursor: pointer; font-size: 13px;
+  }
+  footer {
+    padding: 10px; background: #1e293b; border-top: 1px solid #334155;
+    display: flex; gap: 8px; align-items: center;
+  }
+  .btn {
+    border: none; border-radius: 8px; padding: 10px 12px; cursor: pointer;
+    font-weight: bold; color: #fff; background: #334155;
+  }
+  .btn-plus { font-size: 18px; padding: 8px 13px; background: #0ea5e9; }
+  .btn-send { background: #16a34a; }
+  .btn-clear { background: #dc2626; }
+  #prompt {
+    flex: 1; padding: 10px; border-radius: 8px; border: 1px solid #475569;
+    background: #0f172a; color: #fff; font-size: 14px;
+  }
 </style>
 </head>
 <body>
-<div id="chat"></div>
+  <header>
+    <h1>Webyapayzeka</h1>
+    <button class="btn btn-clear" onclick="clearChat()">Temizle</button>
+  </header>
 
-<div id="attachmentPreview">
-  <span id="attachmentLabel"></span>
-  <button onclick="clearAttachment()">Kaldır</button>
-</div>
+  <div id="chat"></div>
 
-<div class="bar">
-  <button type="button" class="plus-btn" onclick="openPickerMenu()">+</button>
-  <input id="inp" placeholder="Mesajını veya linkini yaz..." />
-  <button type="button" onclick="sendMsg()">Gönder</button>
-  <button type="button" class="clear" onclick="clearChat()">Temizle</button>
-</div>
+  <div id="plus-menu">
+    <button onclick="triggerInput('camera')">📷 Kamera</button>
+    <button onclick="triggerInput('gallery')">🖼️ Galeri</button>
+    <button onclick="triggerInput('file')">📄 Dosya</button>
+  </div>
 
-<input type="file" id="cameraInput" accept="image/*" capture="environment" style="display:none" onchange="onFileSelected(event)" />
-<input type="file" id="galleryInput" accept="image/*" style="display:none" onchange="onFileSelected(event)" />
-<input type="file" id="docInput" accept=".txt,.py,.csv,.json,.md,.log,.xml,.yaml,.yml,.html,.css,.js,text/*" style="display:none" onchange="onFileSelected(event)" />
+  <input type="file" id="input-camera" accept="image/*" capture="environment" style="display:none" onchange="handleFileSelect(event)" />
+  <input type="file" id="input-gallery" accept="image/*" style="display:none" onchange="handleFileSelect(event)" />
+  <input type="file" id="input-file" accept=".txt,.md,.csv,.json,.py,.html,.log" style="display:none" onchange="handleFileSelect(event)" />
 
-<div id="menuBackdrop" class="menu-backdrop" onclick="closePickerMenu()"></div>
-<div id="pickerMenu" class="picker-menu">
-  <button type="button" class="picker-item" onclick="triggerInput('cameraInput')">📷 Kamera</button>
-  <button type="button" class="picker-item" onclick="triggerInput('galleryInput')">🖼️ Galeri</button>
-  <button type="button" class="picker-item" onclick="triggerInput('docInput')">📎 Dosyalar (.txt, .py, .csv vb.)</button>
-  <button type="button" class="picker-item picker-cancel" onclick="closePickerMenu()">İptal</button>
-</div>
+  <div id="attachment-bar">
+    <span id="attachment-name"></span>
+    <button class="btn" style="padding:4px 8px;font-size:11px;background:#dc2626" onclick="clearAttachment()">Kaldır</button>
+  </div>
+
+  <footer>
+    <button class="btn btn-plus" onclick="togglePlusMenu()">+</button>
+    <input type="text" id="prompt" placeholder="Mesajını veya linkini yaz..." onkeydown="if(event.key==='Enter') sendMsg()" />
+    <button class="btn btn-send" onclick="sendMsg()">Gönder</button>
+  </footer>
 
 <script>
-let selectedFile = null;
+let attachedData = null;
 
-function openPickerMenu() {
-  document.getElementById("menuBackdrop").style.display = "block";
-  document.getElementById("pickerMenu").style.display = "flex";
+function togglePlusMenu() {
+  const menu = document.getElementById("plus-menu");
+  menu.style.display = (menu.style.display === "flex") ? "none" : "flex";
 }
 
-function closePickerMenu() {
-  document.getElementById("menuBackdrop").style.display = "none";
-  document.getElementById("pickerMenu").style.display = "none";
-}
-
-function triggerInput(inputId) {
-  closePickerMenu();
-  const el = document.getElementById(inputId);
-  el.value = "";
-  el.click();
-}
-
-function onFileSelected(event) {
-  const file = event.target.files && event.target.files[0];
-  if (!file) return;
-  selectedFile = file;
-  const preview = document.getElementById("attachmentPreview");
-  const label = document.getElementById("attachmentLabel");
-  label.textContent = "Eklenen: " + file.name;
-  preview.style.display = "flex";
+function triggerInput(kind) {
+  document.getElementById("plus-menu").style.display = "none";
+  document.getElementById("input-" + kind).click();
 }
 
 function clearAttachment() {
-  selectedFile = null;
-  document.getElementById("attachmentPreview").style.display = "none";
-  document.getElementById("attachmentLabel").textContent = "";
+  attachedData = null;
+  document.getElementById("attachment-bar").style.display = "none";
+  document.getElementById("attachment-name").textContent = "";
+}
+
+function handleFileSelect(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+
+  const reader = new FileReader();
+  if (file.type.startsWith("image/")) {
+    reader.onload = function(e) {
+      const base64Full = e.target.result;
+      const base64Clean = base64Full.split(",")[1];
+      attachedData = {
+        kind: "image",
+        name: file.name,
+        mime_type: file.type || "image/jpeg",
+        data: base64Clean
+      };
+      showAttachment(file.name);
+    };
+    reader.readAsDataURL(file);
+  } else {
+    reader.onload = function(e) {
+      attachedData = {
+        kind: "text",
+        name: file.name,
+        text: e.target.result.slice(0, 15000)
+      };
+      showAttachment(file.name);
+    };
+    reader.readAsText(file);
+  }
+  event.target.value = "";
+}
+
+function showAttachment(name) {
+  document.getElementById("attachment-name").textContent = "Ekli: " + name;
+  document.getElementById("attachment-bar").style.display = "flex";
+}
+
+function appendMessage(role, text, metaText = "") {
+  const chat = document.getElementById("chat");
+  const div = document.createElement("div");
+  div.className = "msg " + role;
+  div.textContent = text;
+  if (metaText) {
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = metaText;
+    div.appendChild(meta);
+  }
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
 }
 
 async function sendMsg() {
-  const inp = document.getElementById("inp");
-  const text = inp.value.trim();
-  if (!text && !selectedFile) return;
+  const input = document.getElementById("prompt");
+  const text = input.value.trim();
+  if (!text && !attachedData) return;
 
-  const badgeText = selectedFile ? ("📎 " + selectedFile.name) : "";
-  addBubble(text, "user", "", badgeText);
+  const userLabel = attachedData ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]") : text;
+  appendMessage("user", userLabel);
 
-  const formData = new FormData();
-  formData.append("message", text);
-  if (selectedFile) {
-    formData.append("file", selectedFile);
-  }
+  const payload = {
+    message: text,
+    attachment: attachedData
+  };
 
-  inp.value = "";
+  input.value = "";
   clearAttachment();
 
-  const res = await fetch("/ask", {
-    method: "POST",
-    body: formData
-  });
-  const data = await res.json();
-  addBubble(data.reply || data.error, "ai", data.model);
-}
-
-function addBubble(text, cls, modelName = "", badgeText = "") {
-  const div = document.createElement("div");
-  div.className = "msg " + cls;
-  if (badgeText) {
-    const badge = document.createElement("div");
-    badge.className = "attach-badge";
-    badge.textContent = badgeText;
-    div.appendChild(badge);
+  try {
+    const res = await fetch("/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (data.error) {
+      appendMessage("bot", "Hata: " + data.error);
+    } else {
+      appendMessage("bot", data.reply, "Model: " + data.model);
+    }
+  } catch (err) {
+    appendMessage("bot", "Bağlantı hatası: " + err.message);
   }
-  if (text) {
-    const bodyText = document.createElement("div");
-    bodyText.textContent = text;
-    div.appendChild(bodyText);
-  }
-  if (modelName) {
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    meta.textContent = "Model: " + modelName;
-    div.appendChild(meta);
-  }
-  document.getElementById("chat").appendChild(div);
-  window.scrollTo(0, document.body.scrollHeight);
 }
 
 async function clearChat() {
-  await fetch("/clear", {method: "POST"});
+  await fetch("/clear", { method: "POST" });
   document.getElementById("chat").innerHTML = "";
-  clearAttachment();
 }
-
-document.getElementById("inp").addEventListener("keydown", function(e) {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    sendMsg();
-  }
-});
 </script>
 </body>
 </html>
 """
 
-def extract_urls(text: str):
-    if not text:
-        return []
-    found = URL_PATTERN.findall(text)
-    cleaned = []
-    for u in found:
-        u = u.rstrip(").,;!?]}>\"'")
-        parsed = urlparse(u)
-        if parsed.scheme in ("http", "https") and parsed.netloc:
-            if u not in cleaned:
-                cleaned.append(u)
-    return cleaned[:3]  # En fazla 3 link tara
+URL_PATTERN = re.compile(r"https?://[^\s<>'\"]+", re.IGNORECASE)
 
-def fetch_url_text(url: str, max_chars: int = 25000) -> str:
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
-        )
-    }
+def fetch_url_summary(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return ""
     try:
-        resp = requests.get(url, headers=headers, timeout=12)
+        resp = requests.get(
+            url,
+            timeout=8,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; WebyapayzekaBot/1.0)"}
+        )
         resp.raise_for_status()
-        content_type = (resp.headers.get("Content-Type") or "").lower()
-
-        if "text/plain" in content_type or "application/json" in content_type:
-            text = resp.text.strip()
-        else:
-            soup = BeautifulSoup(resp.text, "html.parser")
-            for tag in soup(["script", "style", "noscript", "svg", "footer", "nav", "header"]):
-                tag.decompose()
-            lines = [line.strip() for line in soup.get_text("\n").splitlines() if line.strip()]
-            text = "\n".join(lines)
-
-        if not text:
-            return f"[Linkten içerik okunamadı veya boş sayfa: {url}]"
-
-        if len(text) > max_chars:
-            text = text[:max_chars] + "\n...[İçerik kısaltıldı]..."
-
-        return f"--- Web Sayfası İçeriği ({url}) ---\n{text}"
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for tag in soup(["script", "style", "noscript"]):
+            tag.decompose()
+        title = soup.title.string.strip() if soup.title and soup.title.string else ""
+        clean_text = " ".join(soup.get_text(separator=" ").split())
+        snippet = clean_text[:4000]
+        return f"\n\n[Bağlantı İçeriği - {url}]\nBaşlık: {title}\nİçerik: {snippet}"
     except Exception as e:
-        return f"[Link taranamadı ({url}): {e}]"
+        return f"\n\n[Bağlantı Okunamadı - {url}: {str(e)}]"
 
-def get_ordered_models(has_url: bool):
-    if not has_url:
-        return list(MODELS)
-    pro_models = [m for m in MODELS if "pro" in m.lower()]
-    other_models = [m for m in MODELS if "pro" not in m.lower()]
-    return pro_models + other_models
+@app.route("/")
+def index():
+    return render_template_string(HTML_TEMPLATE)
 
-def build_contents(prompt_text: str, uploaded_file, scraped_blocks):
+@app.route("/clear", methods=["POST"])
+def clear():
+    HISTORY.clear()
+    return jsonify({"ok": True})
+
+@app.route("/chat", methods=["POST"])
+def chat():
+    if not client:
+        return jsonify({"error": "GEMINI_API_KEY tanımlı değil."}), 500
+
+    body = request.get_json(silent=True) or {}
+    user_msg = (body.get("message") or "").strip()
+    attachment = body.get("attachment")
+
+    found_urls = URL_PATTERN.findall(user_msg)
+    has_url = len(found_urls) > 0
+    model_candidates = PRO_MODELS if has_url else STANDARD_MODELS
+
+    enriched_text = user_msg
+    if has_url:
+        for u in found_urls[:2]:
+            enriched_text += fetch_url_summary(u)
+
     parts = []
-    combined_prompt = prompt_text
-    if scraped_blocks:
-        combined_prompt = f"{combined_prompt}\n\n" + "\n\n".join(scraped_blocks)
+    if attachment and isinstance(attachment, dict):
+        kind = attachment.get("kind")
+        if kind == "image" and attachment.get("data"):
+            try:
+                raw_bytes = base64.b64decode(attachment["data"])
+                parts.append(
+                    types.Part.from_bytes(
+                        data=raw_bytes,
+                        mime_type=attachment.get("mime_type") or "image/jpeg"
+                    )
+                )
+            except Exception as e:
+                return jsonify({"error": f"Görsel işlenemedi: {str(e)}"}), 400
+        elif kind == "text" and attachment.get("text"):
+            enriched_text += f"\n\n[Dosya İçeriği - {attachment.get('name', 'dosya')}]:\n{attachment['text']}"
 
-    if uploaded_file and uploaded_file.filename:
-        filename = uploaded_file.filename
-        lower_name = filename.lower()
-        raw_bytes = uploaded_file.read()
-        mime_type = uploaded_file.mimetype or ""
+    if enriched_text:
+        parts.append(enriched_text)
 
-        if mime_type.startswith("image/"):
-            parts.append(types.Part.from_bytes(data=raw_bytes, mime_type=mime_type))
-            parts.append(combined_prompt or "Bu görseli incele ve açıkla.")
-        elif lower_name.endswith(TEXT_EXTENSIONS) or mime_type.startswith("text/"):
-            decoded_text = raw_bytes.decode("utf-8", errors="replace")
-            parts.append(f"{combined_prompt or 'Bu dosyayı incele.'}\n\n--- Dosya: {filename} ---\n{decoded_text}")
-        else:
-            parts.append(
-                f"{combined_prompt or 'Dosya gönderildi.'}\n\n[Not: '{filename}' dosyası desteklenen metin/görsel formatında değil.]"
-            )
-    else:
-        parts.append(combined_prompt)
+    if not parts:
+        return jsonify({"error": "Boş mesaj gönderilemez."}), 400
 
-    return parts
+    contents = list(HISTORY)
+    contents.append(types.Content(role="user", parts=parts))
 
-def generate_with_fallback(contents, has_url: bool = False):
-    errors = []
-    ordered_models = get_ordered_models(has_url)
-    for model_name in ordered_models:
+    last_error = None
+    for model_name in model_candidates:
         try:
             response = client.models.generate_content(
                 model=model_name,
                 contents=contents,
             )
-            if response and response.text:
-                return response.text, model_name
+            reply_text = response.text or "Yanıt üretilemedi."
+            HISTORY.append(types.Content(role="user", parts=[types.Part.from_text(text=user_msg or "[Ek]")]))
+            HISTORY.append(types.Content(role="model", parts=[types.Part.from_text(text=reply_text)]))
+            if len(HISTORY) > 12:
+                del HISTORY[:-12]
+            return jsonify({"reply": reply_text, "model": model_name})
         except Exception as e:
-            errors.append(f"{model_name}: {e}")
+            last_error = str(e)
             continue
-    raise RuntimeError("Tüm modeller denendi ama yanıt alınamadı:\n" + "\n".join(errors))
 
-@app.route("/")
-def home():
-    return render_template_string(HTML_PAGE)
-
-@app.route("/ask", methods=["POST"])
-def ask():
-    if request.content_type and "multipart/form-data" in request.content_type:
-        user_msg = (request.form.get("message") or "").strip()
-        uploaded_file = request.files.get("file")
-    else:
-        data = request.json or {}
-        user_msg = (data.get("message") or "").strip()
-        uploaded_file = None
-
-    has_file = bool(uploaded_file and uploaded_file.filename)
-    if not user_msg and not has_file:
-        return jsonify({"error": "Boş mesaj gönderilemez."}), 400
-
-    urls = extract_urls(user_msg)
-    has_url = len(urls) > 0
-    scraped_blocks = [fetch_url_text(u) for u in urls] if has_url else []
-
-    history_prefix = "\n".join(chat_history[-40:])
-    file_note = f" [Ek dosya: {uploaded_file.filename}]" if has_file else ""
-    prompt_with_history = (
-        f"{history_prefix}\nKullanıcı: {user_msg}{file_note}".strip()
-        if history_prefix
-        else f"Kullanıcı: {user_msg}{file_note}"
-    )
-
-    contents = build_contents(prompt_with_history, uploaded_file if has_file else None, scraped_blocks)
-
-    try:
-        reply, used_model = generate_with_fallback(contents, has_url=has_url)
-        chat_history.append(f"Kullanıcı: {user_msg}{file_note}")
-        chat_history.append(f"Asistan: {reply}")
-        return jsonify({"reply": reply, "model": used_model})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-@app.route("/clear", methods=["POST"])
-def clear():
-    chat_history.clear()
-    return jsonify({"ok": True})
+    return jsonify({"error": f"Tüm modeller başarısız oldu: {last_error}"}), 500
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port)
