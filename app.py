@@ -14,15 +14,15 @@ api_key = os.environ.get("GEMINI_API_KEY")
 client = genai.Client(api_key=api_key) if api_key else None
 
 STANDARD_MODELS = [
+    "gemini-3.5-flash-lite",
     "gemini-3.8-flash",
     "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
 ]
 
 PRO_MODELS = [
     "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
     "gemini-2.5-pro",
-    "gemini-2.5-flash",
 ]
 
 HISTORY = []
@@ -335,4 +335,3 @@ def chat():
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
-        
