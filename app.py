@@ -1,6 +1,10 @@
 import os
 import re
 import base64
+import json
+import time
+import uuid
+import threading
 from urllib.parse import urlparse
 import requests
 from bs4 import BeautifulSoup
@@ -28,6 +32,14 @@ PRO_MODELS = [
 
 MAX_HISTORY_TOKENS = 850_000  # ~1.000.000 token bağlam penceresi için güvenli sohbet bütçesi
 HISTORY = []
+
+# ---- Sohbet kaydetme (kalıcı) ----
+CHATS_FILE = os.environ.get(
+    "CHATS_FILE",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "chats.json"),
+)
+CHATS_LOCK = threading.Lock()
+CURRENT_CHAT_ID = None
 
 HTML_TEMPLATE = """
 <!DOCTYPE html>
@@ -85,11 +97,58 @@ HTML_TEMPLATE = """
     flex: 1; padding: 10px; border-radius: 8px; border: 1px solid #475569;
     background: #0f172a; color: #fff; font-size: 14px;
   }
+
+  /* ---- Sohbet geçmişi paneli ---- */
+  .btn-menu { background: #334155; font-size: 18px; padding: 6px 12px; margin-right: 10px; }
+  .header-left { display: flex; align-items: center; }
+  #sidebar-overlay {
+    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 40;
+  }
+  #sidebar {
+    position: fixed; top: 0; left: 0; bottom: 0; width: 82%; max-width: 320px;
+    background: #1e293b; border-right: 1px solid #334155; z-index: 50;
+    transform: translateX(-100%); transition: transform 0.2s ease;
+    display: flex; flex-direction: column; padding: 16px;
+  }
+  #sidebar.open { transform: translateX(0); }
+  #sidebar h2 { margin: 0 0 14px 0; font-size: 22px; }
+  .side-item {
+    display: block; width: 100%; text-align: left; background: transparent; color: #f8fafc;
+    border: none; padding: 12px 8px; border-radius: 8px; font-size: 15px; cursor: pointer;
+  }
+  .side-item:hover { background: #334155; }
+  .side-label { color: #94a3b8; font-size: 13px; margin: 18px 0 6px 8px; }
+  #chat-list { flex: 1; overflow-y: auto; }
+  .chat-row { display: flex; align-items: center; border-radius: 8px; }
+  .chat-row.active { background: #334155; }
+  .chat-row:hover { background: #334155; }
+  .chat-row .chat-title {
+    flex: 1; text-align: left; background: transparent; color: #f8fafc; border: none;
+    padding: 12px 8px; font-size: 15px; cursor: pointer;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .chat-row .chat-del {
+    background: transparent; border: none; color: #94a3b8; font-size: 16px;
+    padding: 8px 10px; cursor: pointer;
+  }
+  .chat-row .chat-del:hover { color: #f87171; }
+  .empty-note { color: #94a3b8; font-size: 13px; padding: 8px; }
 </style>
 </head>
 <body>
+  <div id="sidebar-overlay" onclick="toggleSidebar()"></div>
+  <aside id="sidebar">
+    <h2>Webyapayzeka</h2>
+    <button class="side-item" onclick="newChat()">✏️ Yeni sohbet</button>
+    <div class="side-label">Son kullanılanlar</div>
+    <div id="chat-list"></div>
+  </aside>
+
   <header>
-    <h1>Webyapayzeka</h1>
+    <div class="header-left">
+      <button class="btn btn-menu" onclick="toggleSidebar()">☰</button>
+      <h1>Webyapayzeka</h1>
+    </div>
     <button class="btn btn-clear" onclick="clearChat()">Temizle</button>
   </header>
 
@@ -230,7 +289,96 @@ async function sendMsg() {
 async function clearChat() {
   await fetch("/clear", { method: "POST" });
   document.getElementById("chat").innerHTML = "";
+  refreshChatList();
 }
+
+// ---- Sohbet geçmişi ----
+let currentChatId = null;
+
+function toggleSidebar() {
+  const sb = document.getElementById("sidebar");
+  const ov = document.getElementById("sidebar-overlay");
+  const open = sb.classList.toggle("open");
+  ov.style.display = open ? "block" : "none";
+  if (open) refreshChatList();
+}
+
+async function refreshChatList() {
+  try {
+    const res = await fetch("/chats");
+    const data = await res.json();
+    currentChatId = data.current;
+    const list = document.getElementById("chat-list");
+    list.innerHTML = "";
+    if (!data.chats.length) {
+      const n = document.createElement("div");
+      n.className = "empty-note";
+      n.textContent = "Henüz kayıtlı sohbet yok.";
+      list.appendChild(n);
+      return;
+    }
+    data.chats.forEach(c => {
+      const row = document.createElement("div");
+      row.className = "chat-row" + (c.id === currentChatId ? " active" : "");
+      const t = document.createElement("button");
+      t.className = "chat-title";
+      t.textContent = c.title;
+      t.onclick = () => openChat(c.id);
+      const d = document.createElement("button");
+      d.className = "chat-del";
+      d.textContent = "🗑";
+      d.title = "Sil";
+      d.onclick = (e) => { e.stopPropagation(); deleteChat(c.id); };
+      row.appendChild(t);
+      row.appendChild(d);
+      list.appendChild(row);
+    });
+  } catch (_) {}
+}
+
+function renderMessages(messages) {
+  document.getElementById("chat").innerHTML = "";
+  messages.forEach(m => appendMessage(m.role, m.text, m.meta || ""));
+}
+
+async function openChat(id) {
+  try {
+    const res = await fetch("/chats/" + encodeURIComponent(id));
+    const data = await res.json();
+    if (!res.ok || data.error) return;
+    renderMessages(data.messages);
+    currentChatId = id;
+    if (document.getElementById("sidebar").classList.contains("open")) toggleSidebar();
+  } catch (_) {}
+}
+
+async function newChat() {
+  await fetch("/chats/new", { method: "POST" });
+  document.getElementById("chat").innerHTML = "";
+  currentChatId = null;
+  if (document.getElementById("sidebar").classList.contains("open")) toggleSidebar();
+}
+
+async function deleteChat(id) {
+  if (!confirm("Bu sohbet silinsin mi?")) return;
+  const res = await fetch("/chats/" + encodeURIComponent(id), { method: "DELETE" });
+  const data = await res.json();
+  if (data.reset_current) {
+    document.getElementById("chat").innerHTML = "";
+    currentChatId = null;
+  }
+  refreshChatList();
+}
+
+// Sayfa açılınca mevcut sohbeti geri yükle
+(async function restoreCurrent() {
+  try {
+    const res = await fetch("/chats");
+    const data = await res.json();
+    currentChatId = data.current;
+    if (data.current) await openChat(data.current);
+  } catch (_) {}
+})();
 </script>
 </body>
 </html>
@@ -273,12 +421,116 @@ def trim_history_to_budget(max_tokens: int = MAX_HISTORY_TOKENS):
     while len(HISTORY) > 2 and estimate_tokens(HISTORY) > max_tokens:
         del HISTORY[:2]
 
+def _load_chats() -> dict:
+    try:
+        with open(CHATS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+    except Exception:
+        return {}
+
+def _write_chats(chats: dict):
+    tmp = CHATS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(chats, f, ensure_ascii=False)
+    os.replace(tmp, CHATS_FILE)
+
+def save_exchange(user_label: str, ctx_text: str, reply: str, model_name: str):
+    """Kullanıcı mesajı + yapay zeka yanıtını aktif sohbete kaydeder."""
+    global CURRENT_CHAT_ID
+    try:
+        with CHATS_LOCK:
+            chats = _load_chats()
+            chat = chats.get(CURRENT_CHAT_ID) if CURRENT_CHAT_ID else None
+            if not chat:
+                CURRENT_CHAT_ID = uuid.uuid4().hex[:12]
+                title = (user_label or "Yeni sohbet").strip().replace("\n", " ")
+                chat = {
+                    "id": CURRENT_CHAT_ID,
+                    "title": title[:40] or "Yeni sohbet",
+                    "created": time.time(),
+                    "messages": [],
+                }
+                chats[CURRENT_CHAT_ID] = chat
+            chat["messages"].append({"role": "user", "text": user_label, "ctx": ctx_text})
+            chat["messages"].append({"role": "bot", "text": reply, "meta": "Model: " + model_name})
+            chat["updated"] = time.time()
+            _write_chats(chats)
+    except Exception as e:
+        print("Sohbet kaydedilemedi:", e)
+
+def rebuild_history_from_chat(chat: dict):
+    """Kaydedilmiş sohbetten modelin bağlamını (HISTORY) yeniden kurar."""
+    HISTORY.clear()
+    msgs = chat.get("messages", [])
+    i = 0
+    while i + 1 < len(msgs):
+        u, b = msgs[i], msgs[i + 1]
+        if u.get("role") == "user" and b.get("role") == "bot":
+            user_text = u.get("ctx") or u.get("text") or "."
+            HISTORY.append(types.Content(role="user", parts=[types.Part.from_text(text=user_text)]))
+            HISTORY.append(types.Content(role="model", parts=[types.Part.from_text(text=b.get("text") or ".")]))
+        i += 2
+    trim_history_to_budget(MAX_HISTORY_TOKENS)
+
+@app.route("/chats", methods=["GET"])
+def list_chats():
+    with CHATS_LOCK:
+        chats = _load_chats()
+    items = sorted(chats.values(), key=lambda c: c.get("updated", 0), reverse=True)
+    return jsonify({
+        "current": CURRENT_CHAT_ID if CURRENT_CHAT_ID in chats else None,
+        "chats": [{"id": c["id"], "title": c.get("title", "Sohbet")} for c in items],
+    })
+
+@app.route("/chats/new", methods=["POST"])
+def new_chat():
+    global CURRENT_CHAT_ID
+    CURRENT_CHAT_ID = None
+    HISTORY.clear()
+    return jsonify({"ok": True})
+
+@app.route("/chats/<chat_id>", methods=["GET"])
+def get_chat(chat_id):
+    global CURRENT_CHAT_ID
+    with CHATS_LOCK:
+        chat = _load_chats().get(chat_id)
+    if not chat:
+        return jsonify({"error": "Sohbet bulunamadı."}), 404
+    CURRENT_CHAT_ID = chat_id
+    rebuild_history_from_chat(chat)
+    return jsonify({
+        "id": chat_id,
+        "title": chat.get("title", ""),
+        "messages": [
+            {"role": m.get("role"), "text": m.get("text", ""), "meta": m.get("meta", "")}
+            for m in chat.get("messages", [])
+        ],
+    })
+
+@app.route("/chats/<chat_id>", methods=["DELETE"])
+def delete_chat(chat_id):
+    global CURRENT_CHAT_ID
+    with CHATS_LOCK:
+        chats = _load_chats()
+        chats.pop(chat_id, None)
+        _write_chats(chats)
+    reset = (chat_id == CURRENT_CHAT_ID)
+    if reset:
+        CURRENT_CHAT_ID = None
+        HISTORY.clear()
+    return jsonify({"ok": True, "reset_current": reset})
+
 @app.route("/")
 def index():
     return render_template_string(HTML_TEMPLATE)
 
 @app.route("/clear", methods=["POST"])
 def clear():
+    global CURRENT_CHAT_ID
+    CURRENT_CHAT_ID = None
     HISTORY.clear()
     return jsonify({"ok": True})
 
@@ -341,6 +593,12 @@ def chat():
                 HISTORY.append(types.Content(role="user", parts=history_user_parts))
                 HISTORY.append(types.Content(role="model", parts=[types.Part.from_text(text=reply_text)]))
                 trim_history_to_budget(MAX_HISTORY_TOKENS)
+                att_name = attachment.get("name", "dosya") if isinstance(attachment, dict) else ""
+                if att_name:
+                    user_label = (user_msg + " [" + att_name + "]") if user_msg else "[" + att_name + "]"
+                else:
+                    user_label = user_msg
+                save_exchange(user_label, enriched_text or "[Görsel gönderildi]", reply_text, model_name)
                 return jsonify({"reply": reply_text, "model": model_name})
             except Exception as e:
                 last_error = str(e)
