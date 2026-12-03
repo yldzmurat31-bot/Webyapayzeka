@@ -9,7 +9,7 @@ from google import genai
 from google.genai import types
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB istek limiti
+app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 
 api_key = os.environ.get("GEMINI_API_KEY")
 client = genai.Client(api_key=api_key) if api_key else None
@@ -26,11 +26,10 @@ PRO_MODELS = [
     "gemini-2.5-pro",
 ]
 
-MAX_HISTORY_TOKENS = 850_000  # ~1.000.000 token bağlam penceresi için güvenli sohbet bütçesi
+MAX_HISTORY_TOKENS = 850_000
 HISTORY = []
 
-HTML_TEMPLATE = """
-<!DOCTYPE html>
+HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="tr">
 <head>
 <meta charset="UTF-8" />
@@ -40,13 +39,14 @@ HTML_TEMPLATE = """
   * { box-sizing: border-box; font-family: Arial, sans-serif; }
   body {
     margin: 0; background: #0f172a; color: #f8fafc;
-    display: flex; flex-direction: column; height: 100vh;
+    display: flex; flex-direction: column; height: 100dvh;
   }
   header {
-    padding: 12px 16px; background: #1e293b; border-bottom: 1px solid #334155;
-    display: flex; justify-content: space-between; align-items: center;
+    padding: 12px 14px; background: #1e293b; border-bottom: 1px solid #334155;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
   }
   header h1 { margin: 0; font-size: 16px; }
+  .h-actions { display: flex; gap: 8px; }
   #chat {
     flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px;
   }
@@ -78,6 +78,7 @@ HTML_TEMPLATE = """
     border: none; border-radius: 8px; padding: 10px 12px; cursor: pointer;
     font-weight: bold; color: #fff; background: #334155;
   }
+  .btn-download { background: #2563eb; }
   .btn-plus { font-size: 18px; padding: 8px 13px; background: #0ea5e9; }
   .btn-send { background: #16a34a; }
   .btn-clear { background: #dc2626; }
@@ -90,15 +91,18 @@ HTML_TEMPLATE = """
 <body>
   <header>
     <h1>Webyapayzeka</h1>
-    <button class="btn btn-clear" onclick="clearChat()">Temizle</button>
+    <div class="h-actions">
+      <button type="button" class="btn btn-download" onclick="downloadTxt()">İndir</button>
+      <button type="button" class="btn btn-clear" onclick="clearChat()">Temizle</button>
+    </div>
   </header>
 
   <div id="chat"></div>
 
   <div id="plus-menu">
-    <button onclick="triggerInput('camera')">📷 Kamera</button>
-    <button onclick="triggerInput('gallery')">🖼️ Galeri</button>
-    <button onclick="triggerInput('file')">📄 Dosya</button>
+    <button type="button" onclick="triggerInput('camera')">📷 Kamera</button>
+    <button type="button" onclick="triggerInput('gallery')">🖼️ Galeri</button>
+    <button type="button" onclick="triggerInput('file')">📄 Dosya</button>
   </div>
 
   <input type="file" id="input-camera" accept="image/*" capture="environment" style="display:none" onchange="handleFileSelect(event)" />
@@ -107,17 +111,18 @@ HTML_TEMPLATE = """
 
   <div id="attachment-bar">
     <span id="attachment-name"></span>
-    <button class="btn" style="padding:4px 8px;font-size:11px;background:#dc2626" onclick="clearAttachment()">Kaldır</button>
+    <button type="button" class="btn" style="padding:4px 8px;font-size:11px;background:#dc2626" onclick="clearAttachment()">Kaldır</button>
   </div>
 
   <footer>
-    <button class="btn btn-plus" onclick="togglePlusMenu()">+</button>
+    <button type="button" class="btn btn-plus" onclick="togglePlusMenu()">+</button>
     <input type="text" id="prompt" placeholder="Mesajını veya linkini yaz..." onkeydown="if(event.key==='Enter') sendMsg()" />
-    <button class="btn btn-send" onclick="sendMsg()">Gönder</button>
+    <button type="button" class="btn btn-send" onclick="sendMsg()">Gönder</button>
   </footer>
 
 <script>
 let attachedData = null;
+const chatEntries = [];
 
 function togglePlusMenu() {
   const menu = document.getElementById("plus-menu");
@@ -184,6 +189,27 @@ function appendMessage(role, text, metaText = "") {
   }
   chat.appendChild(div);
   chat.scrollTop = chat.scrollHeight;
+  chatEntries.push({ role, text });
+}
+
+function downloadTxt() {
+  if (!chatEntries.length) return;
+  const lines = chatEntries.map(item => {
+    const speaker = item.role === "user" ? "Sen" : "Webyapayzeka";
+    return speaker + ":\n" + item.text;
+  });
+  const blob = new Blob([lines.join("\n\n----------------------------------------\n\n")], {
+    type: "text/plain;charset=utf-8"
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  link.href = url;
+  link.download = "webyapayzeka_" + stamp + ".txt";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function sendMsg() {
@@ -230,6 +256,7 @@ async function sendMsg() {
 async function clearChat() {
   await fetch("/clear", { method: "POST" });
   document.getElementById("chat").innerHTML = "";
+  chatEntries.length = 0;
 }
 </script>
 </body>
@@ -353,3 +380,4 @@ def chat():
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
+                         
