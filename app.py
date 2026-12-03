@@ -7,11 +7,12 @@ client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
 
 # Otomatik geçiş yapılacak model listesi (sırayla denenir)
 MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.0-flash",
     "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-pro",
-    "gemini-2.0-flash",
 ]
+
 
 # Konuşma geçmişini basitçe tutmak için liste (sayfa yenilenince veya sunucu uyuyunca sıfırlanır)
 chat_history = []
