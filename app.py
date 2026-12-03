@@ -5,7 +5,10 @@ import json
 import time
 import uuid
 import threading
-from urllib.parse import urlparse
+import socket
+import ipaddress
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlparse, urljoin
 import requests
 from bs4 import BeautifulSoup
 from flask import Flask, request, jsonify, render_template_string
@@ -98,6 +101,16 @@ HTML_TEMPLATE = """
     background: #0f172a; color: #fff; font-size: 14px;
   }
 
+  /* ---- Çoklu dosya etiketleri ---- */
+  #attachment-list { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; max-height: 90px; overflow-y: auto; }
+  .att-chip {
+    background: #334155; border-radius: 14px; padding: 4px 6px 4px 10px; font-size: 12px;
+    display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  }
+  .att-chip button {
+    background: #dc2626; color: #fff; border: none; border-radius: 50%;
+    width: 18px; height: 18px; font-size: 10px; cursor: pointer; padding: 0; line-height: 18px;
+  }
   /* ---- Sohbet geçmişi paneli ---- */
   .btn-menu { background: #334155; font-size: 18px; padding: 6px 12px; margin-right: 10px; }
   .header-left { display: flex; align-items: center; }
@@ -161,12 +174,12 @@ HTML_TEMPLATE = """
   </div>
 
   <input type="file" id="input-camera" accept="image/*" capture="environment" style="display:none" onchange="handleFileSelect(event)" />
-  <input type="file" id="input-gallery" accept="image/*" style="display:none" onchange="handleFileSelect(event)" />
-  <input type="file" id="input-file" accept=".pdf,.txt,.md,.csv,.json,.py,.html,.log,application/pdf,text/plain" style="display:none" onchange="handleFileSelect(event)" />
+  <input type="file" id="input-gallery" accept="image/*" multiple style="display:none" onchange="handleFileSelect(event)" />
+  <input type="file" id="input-file" accept=".pdf,.txt,.md,.csv,.json,.py,.html,.htm,.xml,.log,.js,.css,.yaml,.yml,.ini,.sql,.java,.c,.cpp,.cs,.php,.ts,application/pdf,text/plain" multiple style="display:none" onchange="handleFileSelect(event)" />
 
   <div id="attachment-bar">
-    <span id="attachment-name"></span>
-    <button class="btn" style="padding:4px 8px;font-size:11px;background:#dc2626" onclick="clearAttachment()">Kaldır</button>
+    <div id="attachment-list"></div>
+    <button class="btn" style="padding:4px 8px;font-size:11px;background:#dc2626;margin-left:8px" onclick="clearAttachment()">Hepsini kaldır</button>
   </div>
 
   <footer>
@@ -176,7 +189,9 @@ HTML_TEMPLATE = """
   </footer>
 
 <script>
-let attachedData = null;
+let attachedFiles = [];
+const MAX_FILES = 20;
+const MAX_TOTAL_BYTES = 25 * 1024 * 1024;
 
 function togglePlusMenu() {
   const menu = document.getElementById("plus-menu");
@@ -189,64 +204,89 @@ function triggerInput(kind) {
 }
 
 function clearAttachment() {
-  attachedData = null;
-  document.getElementById("attachment-bar").style.display = "none";
-  document.getElementById("attachment-name").textContent = "";
+  attachedFiles = [];
+  renderAttachments();
 }
 
-function handleFileSelect(event) {
-  const file = event.target.files[0];
-  if (!file) return;
+function removeAttachment(i) {
+  attachedFiles.splice(i, 1);
+  renderAttachments();
+}
 
-  const reader = new FileReader();
-  const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-  if (isPdf) {
-    reader.onload = function(e) {
-      attachedData = {
-        kind: "pdf",
-        name: file.name,
-        mime_type: "application/pdf",
-        data: e.target.result.split(",")[1]
+function renderAttachments() {
+  const bar = document.getElementById("attachment-bar");
+  const list = document.getElementById("attachment-list");
+  list.innerHTML = "";
+  if (!attachedFiles.length) { bar.style.display = "none"; return; }
+  attachedFiles.forEach((f, i) => {
+    const chip = document.createElement("span");
+    chip.className = "att-chip";
+    chip.textContent = f.name;
+    const x = document.createElement("button");
+    x.textContent = "✕";
+    x.onclick = () => removeAttachment(i);
+    chip.appendChild(x);
+    list.appendChild(chip);
+  });
+  bar.style.display = "flex";
+}
+
+function readOneFile(file) {
+  return new Promise((resolve) => {
+    const lower = file.name.toLowerCase();
+    const isPdf = file.type === "application/pdf" || lower.endsWith(".pdf");
+    const isImage = file.type.startsWith("image/");
+    const reader = new FileReader();
+    reader.onerror = () => resolve(null);
+    if (isPdf || isImage) {
+      reader.onload = (e) => {
+        const b64 = (e.target.result.split(",")[1]) || "";
+        resolve({
+          kind: isPdf ? "pdf" : "image",
+          name: file.name,
+          mime_type: isPdf ? "application/pdf" : (file.type || "image/jpeg"),
+          data: b64,
+          size: b64.length
+        });
       };
-      showAttachment(file.name);
-    };
-    reader.readAsDataURL(file);
-  } else if (file.type.startsWith("image/")) {
-    reader.onload = function(e) {
-      const base64Clean = e.target.result.split(",")[1];
-      attachedData = {
-        kind: "image",
-        name: file.name,
-        mime_type: file.type || "image/jpeg",
-        data: base64Clean
+      reader.readAsDataURL(file);
+    } else {
+      reader.onload = (e) => {
+        const content = e.target.result;
+        // UTF-8 değilse (ör. Windows-1254 Türkçe .txt) yedek kodlamayla tekrar oku
+        if (content.indexOf(String.fromCharCode(0xFFFD)) !== -1) {
+          const r2 = new FileReader();
+          r2.onerror = () => resolve(null);
+          r2.onload = (e2) => resolve({ kind: "text", name: file.name, text: e2.target.result, size: e2.target.result.length });
+          r2.readAsText(file, "windows-1254");
+        } else {
+          resolve({ kind: "text", name: file.name, text: content, size: content.length });
+        }
       };
-      showAttachment(file.name);
-    };
-    reader.readAsDataURL(file);
-  } else {
-    reader.onload = function(e) {
-      let content = e.target.result;
-      // UTF-8 değilse (ör. Windows-1254 Türkçe .txt) yedek kodlamayla tekrar oku
-      if (content.indexOf("\uFFFD") !== -1) {
-        const r2 = new FileReader();
-        r2.onload = function(e2) {
-          attachedData = { kind: "text", name: file.name, text: e2.target.result };
-          showAttachment(file.name);
-        };
-        r2.readAsText(file, "windows-1254");
-        return;
-      }
-      attachedData = { kind: "text", name: file.name, text: content };
-      showAttachment(file.name);
-    };
-    reader.readAsText(file, "UTF-8");
-  }
+      reader.readAsText(file, "UTF-8");
+    }
+  });
+}
+
+async function handleFileSelect(event) {
+  const files = Array.from(event.target.files || []);
   event.target.value = "";
-}
-
-function showAttachment(name) {
-  document.getElementById("attachment-name").textContent = "Ekli: " + name;
-  document.getElementById("attachment-bar").style.display = "flex";
+  if (!files.length) return;
+  const results = await Promise.all(files.map(readOneFile));
+  for (const r of results) {
+    if (!r) continue;
+    if (attachedFiles.length >= MAX_FILES) {
+      alert("En fazla " + MAX_FILES + " dosya eklenebilir.");
+      break;
+    }
+    const total = attachedFiles.reduce((a, f) => a + f.size, 0) + r.size;
+    if (total > MAX_TOTAL_BYTES) {
+      alert(r.name + " eklenemedi: toplam boyut sınırı (~25 MB) aşılıyor.");
+      continue;
+    }
+    attachedFiles.push(r);
+  }
+  renderAttachments();
 }
 
 function appendMessage(role, text, metaText = "") {
@@ -267,18 +307,24 @@ function appendMessage(role, text, metaText = "") {
 async function sendMsg() {
   const input = document.getElementById("prompt");
   const text = input.value.trim();
-  if (!text && !attachedData) return;
+  if (!text && !attachedFiles.length) return;
 
-  const userLabel = attachedData ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]") : text;
+  const names = attachedFiles.map(f => f.name);
+  const userLabel = names.length
+    ? (text ? text + " [" + names.join(", ") + "]" : "[" + names.join(", ") + "]")
+    : text;
   appendMessage("user", userLabel);
 
   const payload = {
     message: text,
-    attachment: attachedData
+    attachments: attachedFiles
   };
 
   input.value = "";
   clearAttachment();
+
+  appendMessage("bot", "⏳ Analiz ediliyor...");
+  const pending = document.getElementById("chat").lastChild;
 
   try {
     const res = await fetch("/chat", {
@@ -302,6 +348,8 @@ async function sendMsg() {
     }
   } catch (err) {
     appendMessage("bot", "Bağlantı hatası: " + err.message);
+  } finally {
+    if (pending && pending.parentNode) pending.parentNode.removeChild(pending);
   }
 }
 
@@ -405,26 +453,185 @@ async function deleteChat(id) {
 
 URL_PATTERN = re.compile(r"https?://[^\s<>'\"]+", re.IGNORECASE)
 
-def fetch_url_summary(url: str) -> str:
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        return ""
+MAX_URLS = 5
+MAX_PAGE_CHARS = 60_000
+MAX_LINK_BYTES = 15 * 1024 * 1024
+MAX_INLINE_BYTES = 19 * 1024 * 1024  # Gemini satır içi istek sınırı (~20 MB)
+
+BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,*/*;q=0.8",
+    "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+}
+
+LINK_SYSTEM_PROMPT = (
+    "Kullanıcı bir veya daha fazla web bağlantısı paylaştı. Bağlantı içerikleri mesajın içinde "
+    "'[Bağlantı İçeriği - ...]' blokları olarak verilmiştir; ayrıca URL context aracıyla sayfaları "
+    "kendin de getirebilirsin. Görevin: sayfa içeriğini baştan sona, eksiksiz ve dikkatli analiz etmek "
+    "ve kullanıcının sorusunu bu içeriğe dayanarak ayrıntılı, doğru ve düzenli şekilde yanıtlamak. "
+    "Sayfada olmayan bilgiyi uydurma; bir bölüm okunamadıysa bunu açıkça belirt ve okunabilen kısımlar "
+    "üzerinden en iyi analizi yap. Kullanıcı yalnızca bağlantı gönderdiyse sayfanın amacını, ana "
+    "başlıklarını, önemli bilgi/veri/rakamlarını ve sonuçlarını kapsamlı biçimde özetle. "
+    "Kullanıcının yazdığı dilde (varsayılan Türkçe) yanıt ver."
+)
+
+def _clean_url(u: str) -> str:
+    while u and u[-1] in ".,;:!?]}":
+        u = u[:-1]
+    while u.endswith(")") and u.count(")") > u.count("("):
+        u = u[:-1]
+    return u
+
+def extract_urls(text: str) -> list:
+    urls = []
+    for u in URL_PATTERN.findall(text or ""):
+        u = _clean_url(u)
+        if u and u not in urls:
+            urls.append(u)
+    return urls[:MAX_URLS]
+
+def _is_public_host(hostname: str) -> bool:
+    """Sunucunun iç ağına erişimi engeller (SSRF koruması)."""
     try:
+        infos = socket.getaddrinfo(hostname, None)
+    except Exception:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        except ValueError:
+            return False
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast
+                or ip.is_reserved or ip.is_unspecified):
+            return False
+    return True
+
+def safe_get(url: str) -> dict:
+    deadline = time.time() + 25
+    current = url
+    for _ in range(6):
+        p = urlparse(current)
+        if p.scheme not in ("http", "https") or not p.hostname:
+            raise ValueError("Geçersiz bağlantı")
+        if not _is_public_host(p.hostname):
+            raise ValueError("Bu adrese erişim izni yok veya adres çözümlenemedi")
         resp = requests.get(
-            url,
-            timeout=8,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; WebyapayzekaBot/1.0)"}
+            current, headers=BROWSER_HEADERS, timeout=(5, 12),
+            stream=True, allow_redirects=False,
         )
-        resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, "html.parser")
-        for tag in soup(["script", "style", "noscript"]):
-            tag.decompose()
-        title = soup.title.string.strip() if soup.title and soup.title.string else ""
-        clean_text = " ".join(soup.get_text(separator=" ").split())
-        snippet = clean_text[:4000]
-        return f"\n\n[Bağlantı İçeriği - {url}]\nBaşlık: {title}\nİçerik: {snippet}"
+        try:
+            if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("Location"):
+                current = urljoin(current, resp.headers["Location"])
+                continue
+            if resp.status_code >= 400:
+                raise ValueError(f"Site HTTP {resp.status_code} döndürdü (robot erişimini engelliyor veya giriş istiyor olabilir)")
+            chunks, size, truncated = [], 0, False
+            for chunk in resp.iter_content(65536):
+                if not chunk:
+                    continue
+                size += len(chunk)
+                if size > MAX_LINK_BYTES or time.time() > deadline:
+                    truncated = True
+                    break
+                chunks.append(chunk)
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            return {"url": current, "ctype": ctype, "data": b"".join(chunks), "truncated": truncated}
+        finally:
+            resp.close()
+    raise ValueError("Çok fazla yönlendirme")
+
+def decode_bytes(data: bytes) -> str:
+    for enc in ("utf-8", "cp1254"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("latin-1", errors="replace")
+
+def html_to_text(raw: bytes, base_url: str):
+    soup = BeautifulSoup(raw, "html.parser")
+    title = soup.title.string.strip() if soup.title and soup.title.string else ""
+    descs = []
+    for m in soup.find_all("meta"):
+        key = (m.get("name") or m.get("property") or "").lower()
+        if key in ("description", "og:description", "og:title") and m.get("content"):
+            c = m["content"].strip()
+            if c and c not in descs:
+                descs.append(c)
+    links, seen = [], set()
+    for a in soup.find_all("a", href=True):
+        href = urljoin(base_url, a["href"].strip())
+        label = " ".join(a.get_text(" ").split())[:80]
+        if href.startswith(("http://", "https://")) and label and href not in seen:
+            seen.add(href)
+            links.append(f"- {label}: {href}")
+        if len(links) >= 40:
+            break
+    for tag in soup(["script", "style", "noscript", "svg", "template", "iframe"]):
+        tag.decompose()
+    root = soup.body or soup
+    lines = [" ".join(line.split()) for line in root.get_text("\n").splitlines()]
+    text = "\n".join(line for line in lines if line)
+    return title, " | ".join(descs), text, links
+
+def fetch_url_content(url: str) -> dict:
+    """Bir bağlantıyı okur. Dönüş: {'url', 'text'} veya {'url', 'bytes', 'mime'} veya {'url', 'error'}."""
+    try:
+        info = safe_get(url)
     except Exception as e:
-        return f"\n\n[Bağlantı Okunamadı - {url}: {str(e)}]"
+        return {"url": url, "error": str(e)}
+
+    final_url, data, ctype = info["url"], info["data"], info["ctype"]
+
+    if data[:4] == b"%PDF" or ctype == "application/pdf":
+        if info["truncated"]:
+            return {"url": final_url, "error": "PDF çok büyük (15 MB üstü) veya geç indi"}
+        return {"url": final_url, "bytes": data, "mime": "application/pdf"}
+
+    if ctype in ("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"):
+        if info["truncated"]:
+            return {"url": final_url, "error": "Görsel çok büyük"}
+        return {"url": final_url, "bytes": data, "mime": ctype}
+
+    head = data[:2048].lstrip().lower()
+    is_html = ctype in ("text/html", "application/xhtml+xml") or head.startswith((b"<!doctype html", b"<html"))
+    if is_html:
+        title, desc, text, links = html_to_text(data, final_url)
+        too_long = len(text) > MAX_PAGE_CHARS
+        text = text[:MAX_PAGE_CHARS]
+        block = f"[Bağlantı İçeriği - {final_url}]\nBaşlık: {title}\n"
+        if desc:
+            block += f"Açıklama: {desc}\n"
+        block += f"İçerik:\n{text}"
+        if too_long or info["truncated"]:
+            block += "\n[...içerik uzun olduğu için kısaltıldı...]"
+        if len(text) < 300:
+            block += ("\n[Not: Sayfanın görünür metni çok kısa; içerik JavaScript ile yükleniyor olabilir. "
+                      "URL context aracıyla sayfayı kendin getirmeyi dene.]")
+        if links:
+            block += "\n\nSayfadaki bağlantılar:\n" + "\n".join(links)
+        return {"url": final_url, "text": block}
+
+    if ctype.startswith("text/") or ctype in (
+        "application/json", "application/xml", "application/rss+xml", "application/atom+xml"
+    ):
+        text = decode_bytes(data)
+        too_long = len(text) > MAX_PAGE_CHARS
+        block = f"[Bağlantı İçeriği - {final_url}]\n{text[:MAX_PAGE_CHARS]}"
+        if too_long or info["truncated"]:
+            block += "\n[...içerik uzun olduğu için kısaltıldı...]"
+        return {"url": final_url, "text": block}
+
+    return {"url": final_url, "error": f"Desteklenmeyen içerik türü ({ctype or 'bilinmiyor'})"}
+
+def build_url_tools():
+    try:
+        return [types.Tool(url_context=types.UrlContext())]
+    except Exception:
+        return None
 
 def estimate_tokens(contents_list) -> int:
     total_chars = 0
@@ -473,7 +680,7 @@ def save_exchange(user_label: str, ctx_text: str, reply: str, model_name: str):
                     "messages": [],
                 }
                 chats[CURRENT_CHAT_ID] = chat
-            chat["messages"].append({"role": "user", "text": user_label, "ctx": ctx_text})
+            chat["messages"].append({"role": "user", "text": user_label, "ctx": (ctx_text or "")[:100000]})
             chat["messages"].append({"role": "bot", "text": reply, "meta": "Model: " + model_name})
             chat["updated"] = time.time()
             _write_chats(chats)
@@ -561,40 +768,70 @@ def chat():
 
         body = request.get_json(silent=True) or {}
         user_msg = (body.get("message") or "").strip()
-        attachment = body.get("attachment")
 
-        found_urls = URL_PATTERN.findall(user_msg)
+        attachments = body.get("attachments")
+        if not isinstance(attachments, list):
+            attachments = []
+        legacy = body.get("attachment")  # eski tek dosya biçimi
+        if isinstance(legacy, dict):
+            attachments.append(legacy)
+        attachments = [a for a in attachments if isinstance(a, dict)]
+
+        found_urls = extract_urls(user_msg)
         has_url = len(found_urls) > 0
         model_candidates = PRO_MODELS if has_url else STANDARD_MODELS
 
         enriched_text = user_msg
-        if has_url:
-            for u in found_urls[:2]:
-                enriched_text += fetch_url_summary(u)
-
         parts = []
         history_user_parts = []
+        inline_bytes = 0
+        att_names = []
 
-        if attachment and isinstance(attachment, dict):
-            kind = attachment.get("kind")
-            if kind in ("image", "pdf") and attachment.get("data"):
+        # ---- Ekli dosyalar (çoklu) ----
+        for att in attachments:
+            kind = att.get("kind")
+            name = att.get("name") or "dosya"
+            att_names.append(name)
+            if kind in ("image", "pdf") and att.get("data"):
                 try:
-                    raw_bytes = base64.b64decode(attachment["data"])
-                    if kind == "pdf":
-                        mime = "application/pdf"
-                    else:
-                        mime = attachment.get("mime_type") or "image/jpeg"
-                    img_part = types.Part.from_bytes(data=raw_bytes, mime_type=mime)
-                    parts.append(img_part)
-                    history_user_parts.append(img_part)
+                    raw_bytes = base64.b64decode(att["data"])
                 except Exception as e:
-                    return jsonify({"error": f"Dosya işlenemedi: {str(e)}"}), 400
-            elif kind == "text" and attachment.get("text"):
-                file_block = f"\n\n[Dosya İçeriği - {attachment.get('name', 'dosya')}]:\n{attachment['text']}"
-                enriched_text += file_block
+                    return jsonify({"error": f"Dosya işlenemedi ({name}): {str(e)}"}), 400
+                inline_bytes += len(raw_bytes)
+                if inline_bytes > MAX_INLINE_BYTES:
+                    return jsonify({"error": "Dosyaların toplam boyutu çok büyük (en fazla ~19 MB). Birkaç parça halinde gönderin."}), 400
+                mime = "application/pdf" if kind == "pdf" else (att.get("mime_type") or "image/jpeg")
+                label_part = types.Part.from_text(text=f"[Ekli dosya: {name}]")
+                file_part = types.Part.from_bytes(data=raw_bytes, mime_type=mime)
+                parts.extend([label_part, file_part])
+                history_user_parts.extend([label_part, file_part])
+            elif kind == "text" and att.get("text"):
+                enriched_text += f"\n\n[Dosya İçeriği - {name}]:\n{att['text']}"
 
-        if not enriched_text and attachment and attachment.get("kind") == "pdf":
-            enriched_text = "Ekteki PDF dosyasını oku ve içeriğini özetle."
+        # ---- Bağlantılar ----
+        if has_url:
+            with ThreadPoolExecutor(max_workers=len(found_urls)) as pool:
+                results = list(pool.map(fetch_url_content, found_urls))
+            for r in results:
+                if r.get("error"):
+                    enriched_text += (
+                        f"\n\n[Bağlantı Okunamadı - {r['url']}: {r['error']}]"
+                        "\n[Not: URL context aracıyla bu sayfayı kendin getirmeyi dene.]"
+                    )
+                elif r.get("bytes"):
+                    if inline_bytes + len(r["bytes"]) <= MAX_INLINE_BYTES:
+                        inline_bytes += len(r["bytes"])
+                        label_part = types.Part.from_text(text=f"[Bağlantıdan alınan dosya: {r['url']}]")
+                        file_part = types.Part.from_bytes(data=r["bytes"], mime_type=r["mime"])
+                        parts.extend([label_part, file_part])
+                        history_user_parts.extend([label_part, file_part])
+                    else:
+                        enriched_text += f"\n\n[Bağlantıdaki dosya boyut sınırı nedeniyle eklenemedi - {r['url']}]"
+                else:
+                    enriched_text += "\n\n" + r["text"]
+
+        if not enriched_text and attachments:
+            enriched_text = "Ekli dosyaları oku ve içeriklerini ayrıntılı şekilde analiz edip özetle."
 
         if enriched_text:
             parts.append(types.Part.from_text(text=enriched_text))
@@ -607,27 +844,43 @@ def chat():
         contents = list(HISTORY)
         contents.append(types.Content(role="user", parts=parts))
 
+        # ---- Yapılandırma denemeleri (bağlantı varsa: araçlı -> araçsız) ----
+        attempts = [None]
+        if has_url:
+            attempts = []
+            tools = build_url_tools()
+            try:
+                if tools:
+                    attempts.append(types.GenerateContentConfig(system_instruction=LINK_SYSTEM_PROMPT, tools=tools))
+                attempts.append(types.GenerateContentConfig(system_instruction=LINK_SYSTEM_PROMPT))
+            except Exception:
+                attempts = [None]
+
         last_error = None
         for model_name in model_candidates:
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=contents,
-                )
-                reply_text = response.text or "Yanıt üretilemedi."
-                HISTORY.append(types.Content(role="user", parts=history_user_parts))
-                HISTORY.append(types.Content(role="model", parts=[types.Part.from_text(text=reply_text)]))
-                trim_history_to_budget(MAX_HISTORY_TOKENS)
-                att_name = attachment.get("name", "dosya") if isinstance(attachment, dict) else ""
-                if att_name:
-                    user_label = (user_msg + " [" + att_name + "]") if user_msg else "[" + att_name + "]"
-                else:
-                    user_label = user_msg
-                save_exchange(user_label, enriched_text or "[Görsel/dosya gönderildi]", reply_text, model_name)
-                return jsonify({"reply": reply_text, "model": model_name})
-            except Exception as e:
-                last_error = str(e)
-                continue
+            for idx, cfg in enumerate(attempts):
+                try:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=contents,
+                        config=cfg,
+                    )
+                    if not response.text and idx < len(attempts) - 1:
+                        continue
+                    reply_text = response.text or "Yanıt üretilemedi."
+                    HISTORY.append(types.Content(role="user", parts=history_user_parts))
+                    HISTORY.append(types.Content(role="model", parts=[types.Part.from_text(text=reply_text)]))
+                    trim_history_to_budget(MAX_HISTORY_TOKENS)
+                    if att_names:
+                        joined = ", ".join(att_names)
+                        user_label = (user_msg + " [" + joined + "]") if user_msg else "[" + joined + "]"
+                    else:
+                        user_label = user_msg
+                    save_exchange(user_label, enriched_text or "[Görsel/dosya gönderildi]", reply_text, model_name)
+                    return jsonify({"reply": reply_text, "model": model_name})
+                except Exception as e:
+                    last_error = str(e)
+                    continue
 
         return jsonify({"error": f"Tüm modeller başarısız oldu: {last_error}"}), 500
     except Exception as e:
@@ -636,3 +889,4 @@ def chat():
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
+   
