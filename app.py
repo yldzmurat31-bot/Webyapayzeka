@@ -9,7 +9,7 @@ from google import genai
 from google.genai import types
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB istek limiti
+app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 
 api_key = os.environ.get("GEMINI_API_KEY")
 client = genai.Client(api_key=api_key) if api_key else None
@@ -26,8 +26,7 @@ PRO_MODELS = [
     "gemini-2.5-pro",
 ]
 
-MAX_HISTORY_TOKENS = 850_000  # ~1.000.000 token bağlam penceresi için güvenli sohbet bütçesi
-HISTORY = []
+MAX_HISTORY_TOKENS = 850_000
 
 HTML_TEMPLATE = """
 <!DOCTYPE html>
@@ -40,13 +39,52 @@ HTML_TEMPLATE = """
   * { box-sizing: border-box; font-family: Arial, sans-serif; }
   body {
     margin: 0; background: #0f172a; color: #f8fafc;
-    display: flex; flex-direction: column; height: 100vh;
+    display: flex; flex-direction: column; height: 100vh; overflow: hidden;
   }
   header {
-    padding: 12px 16px; background: #1e293b; border-bottom: 1px solid #334155;
-    display: flex; justify-content: space-between; align-items: center;
+    padding: 12px 14px; background: #1e293b; border-bottom: 1px solid #334155;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
   }
-  header h1 { margin: 0; font-size: 16px; }
+  .header-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  header h1 {
+    margin: 0; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #drawer-backdrop {
+    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 30;
+  }
+  #drawer {
+    position: fixed; top: 0; left: -290px; width: 280px; max-width: 82vw; height: 100vh;
+    background: #1e293b; border-right: 1px solid #334155; z-index: 40;
+    display: flex; flex-direction: column; transition: left 0.2s ease;
+  }
+  #drawer.open { left: 0; }
+  .drawer-top {
+    padding: 12px; border-bottom: 1px solid #334155; display: flex; flex-direction: column; gap: 8px;
+  }
+  .btn-new-chat {
+    background: #2563eb; color: #fff; border: none; border-radius: 8px;
+    padding: 10px 12px; font-weight: bold; cursor: pointer; text-align: left; font-size: 14px;
+  }
+  .drawer-section-title {
+    padding: 10px 14px 6px; font-size: 12px; color: #94a3b8; font-weight: bold;
+  }
+  #session-list {
+    flex: 1; overflow-y: auto; padding: 4px 8px 12px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .session-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 9px 10px; border-radius: 8px; background: #0f172a; border: 1px solid #334155;
+    cursor: pointer; font-size: 13px;
+  }
+  .session-item.active { border-color: #38bdf8; background: #172554; }
+  .session-title {
+    flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .session-del {
+    background: transparent; color: #f87171; border: none; cursor: pointer;
+    font-size: 14px; padding: 2px 6px; border-radius: 6px;
+  }
+  .session-del:hover { background: #334155; }
   #chat {
     flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px;
   }
@@ -78,6 +116,7 @@ HTML_TEMPLATE = """
     border: none; border-radius: 8px; padding: 10px 12px; cursor: pointer;
     font-weight: bold; color: #fff; background: #334155;
   }
+  .btn-menu { padding: 8px 11px; font-size: 16px; background: #334155; }
   .btn-plus { font-size: 18px; padding: 8px 13px; background: #0ea5e9; }
   .btn-send { background: #16a34a; }
   .btn-clear { background: #dc2626; }
@@ -88,9 +127,21 @@ HTML_TEMPLATE = """
 </style>
 </head>
 <body>
+  <div id="drawer-backdrop" onclick="closeDrawer()"></div>
+  <aside id="drawer">
+    <div class="drawer-top">
+      <button class="btn-new-chat" onclick="createNewSession()">+ Yeni sohbet</button>
+    </div>
+    <div class="drawer-section-title">Sohbetler</div>
+    <div id="session-list"></div>
+  </aside>
+
   <header>
-    <h1>Webyapayzeka</h1>
-    <button class="btn btn-clear" onclick="clearChat()">Temizle</button>
+    <div class="header-left">
+      <button class="btn btn-menu" onclick="openDrawer()" title="Sohbetler">☰</button>
+      <h1 id="current-title">Webyapayzeka</h1>
+    </div>
+    <button class="btn btn-clear" onclick="clearCurrentChat()">Temizle</button>
   </header>
 
   <div id="chat"></div>
@@ -117,7 +168,137 @@ HTML_TEMPLATE = """
   </footer>
 
 <script>
+const STORAGE_KEY = "webyapayzeka_sessions_v1";
+const ACTIVE_KEY = "webyapayzeka_active_session_v1";
+
 let attachedData = null;
+let sessions = [];
+let activeSessionId = null;
+
+function loadSessions() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    sessions = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(sessions)) sessions = [];
+  } catch (_) {
+    sessions = [];
+  }
+
+  activeSessionId = localStorage.getItem(ACTIVE_KEY);
+  if (!sessions.length) {
+    createNewSession(false);
+  } else if (!sessions.some(s => s.id === activeSessionId)) {
+    activeSessionId = sessions[0].id;
+    localStorage.setItem(ACTIVE_KEY, activeSessionId);
+  }
+  renderSessions();
+  renderCurrentChat();
+}
+
+function saveSessions() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
+    if (activeSessionId) {
+      localStorage.setItem(ACTIVE_KEY, activeSessionId);
+    }
+  } catch (e) {
+    console.warn("Kayıt alanı dolu olabilir:", e);
+  }
+}
+
+function getActiveSession() {
+  return sessions.find(s => s.id === activeSessionId) || null;
+}
+
+function createNewSession(shouldCloseDrawer = true) {
+  const id = "s_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+  const newSession = {
+    id,
+    title: "Yeni sohbet",
+    updatedAt: Date.now(),
+    messages: [],
+    turns: []
+  };
+  sessions.unshift(newSession);
+  activeSessionId = id;
+  saveSessions();
+  renderSessions();
+  renderCurrentChat();
+  if (shouldCloseDrawer) closeDrawer();
+}
+
+function selectSession(id) {
+  if (!sessions.some(s => s.id === id)) return;
+  activeSessionId = id;
+  saveSessions();
+  renderSessions();
+  renderCurrentChat();
+  closeDrawer();
+}
+
+function deleteSession(event, id) {
+  event.stopPropagation();
+  sessions = sessions.filter(s => s.id !== id);
+  if (!sessions.length) {
+    createNewSession(false);
+    return;
+  }
+  if (activeSessionId === id) {
+    activeSessionId = sessions[0].id;
+  }
+  saveSessions();
+  renderSessions();
+  renderCurrentChat();
+}
+
+function openDrawer() {
+  document.getElementById("drawer").classList.add("open");
+  document.getElementById("drawer-backdrop").style.display = "block";
+}
+
+function closeDrawer() {
+  document.getElementById("drawer").classList.remove("open");
+  document.getElementById("drawer-backdrop").style.display = "none";
+}
+
+function renderSessions() {
+  const list = document.getElementById("session-list");
+  list.innerHTML = "";
+  sessions.forEach(s => {
+    const item = document.createElement("div");
+    item.className = "session-item" + (s.id === activeSessionId ? " active" : "");
+    item.onclick = () => selectSession(s.id);
+
+    const title = document.createElement("div");
+    title.className = "session-title";
+    title.textContent = s.title || "Yeni sohbet";
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "session-del";
+    delBtn.title = "Sil";
+    delBtn.textContent = "🗑";
+    delBtn.onclick = (ev) => deleteSession(ev, s.id);
+
+    item.appendChild(title);
+    item.appendChild(delBtn);
+    list.appendChild(item);
+  });
+}
+
+function renderCurrentChat() {
+  const s = getActiveSession();
+  const chat = document.getElementById("chat");
+  const titleEl = document.getElementById("current-title");
+  chat.innerHTML = "";
+  if (!s) {
+    titleEl.textContent = "Webyapayzeka";
+    return;
+  }
+  titleEl.textContent = s.title || "Webyapayzeka";
+  (s.messages || []).forEach(m => {
+    appendMessageDOM(m.role, m.text, m.meta || "");
+  });
+}
 
 function togglePlusMenu() {
   const menu = document.getElementById("plus-menu");
@@ -171,7 +352,7 @@ function showAttachment(name) {
   document.getElementById("attachment-bar").style.display = "flex";
 }
 
-function appendMessage(role, text, metaText = "") {
+function appendMessageDOM(role, text, metaText = "") {
   const chat = document.getElementById("chat");
   const div = document.createElement("div");
   div.className = "msg " + role;
@@ -186,17 +367,35 @@ function appendMessage(role, text, metaText = "") {
   chat.scrollTop = chat.scrollHeight;
 }
 
+function recordMessage(role, text, metaText = "") {
+  const s = getActiveSession();
+  if (!s) return;
+  s.messages.push({ role, text, meta: metaText });
+  if (role === "user" && (!s.title || s.title === "Yeni sohbet")) {
+    const cleanTitle = text.replace(/\\[[^\\]]+\\]/g, "").trim() || text;
+    s.title = cleanTitle.slice(0, 36);
+    document.getElementById("current-title").textContent = s.title;
+  }
+  s.updatedAt = Date.now();
+  saveSessions();
+  renderSessions();
+}
+
 async function sendMsg() {
   const input = document.getElementById("prompt");
   const text = input.value.trim();
   if (!text && !attachedData) return;
 
+  const s = getActiveSession();
   const userLabel = attachedData ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]") : text;
-  appendMessage("user", userLabel);
+  appendMessageDOM("user", userLabel);
+  recordMessage("user", userLabel);
 
+  const currentAttachment = attachedData;
   const payload = {
     message: text,
-    attachment: attachedData
+    attachment: currentAttachment,
+    history: (s && Array.isArray(s.turns)) ? s.turns : []
   };
 
   input.value = "";
@@ -213,24 +412,53 @@ async function sendMsg() {
     try {
       data = JSON.parse(rawText);
     } catch (_) {
-      appendMessage("bot", "Sunucu JSON dışı yanıt döndürdü (HTTP " + res.status + ").");
+      const errMsg = "Sunucu JSON dışı yanıt döndürdü (HTTP " + res.status + ").";
+      appendMessageDOM("bot", errMsg);
+      recordMessage("bot", errMsg);
       return;
     }
 
     if (!res.ok || data.error) {
-      appendMessage("bot", "Hata: " + (data.error || ("HTTP " + res.status)));
+      const errMsg = "Hata: " + (data.error || ("HTTP " + res.status));
+      appendMessageDOM("bot", errMsg);
+      recordMessage("bot", errMsg);
     } else {
-      appendMessage("bot", data.reply, "Model: " + data.model);
+      const meta = "Model: " + data.model;
+      appendMessageDOM("bot", data.reply, meta);
+      recordMessage("bot", data.reply, meta);
+
+      if (s) {
+        const storedUserText = currentAttachment && currentAttachment.kind === "text"
+          ? ((text ? text + "\\n\\n" : "") + "[Dosya İçeriği - " + currentAttachment.name + "]:\\n" + currentAttachment.text)
+          : (text || (currentAttachment ? "[Görsel: " + currentAttachment.name + "]" : ""));
+        s.turns = s.turns || [];
+        s.turns.push({ role: "user", text: storedUserText });
+        s.turns.push({ role: "model", text: data.reply });
+        saveSessions();
+      }
     }
   } catch (err) {
-    appendMessage("bot", "Bağlantı hatası: " + err.message);
+    const errMsg = "Bağlantı hatası: " + err.message;
+    appendMessageDOM("bot", errMsg);
+    recordMessage("bot", errMsg);
   }
 }
 
-async function clearChat() {
+async function clearCurrentChat() {
+  const s = getActiveSession();
+  if (s) {
+    s.messages = [];
+    s.turns = [];
+    s.title = "Yeni sohbet";
+    s.updatedAt = Date.now();
+    saveSessions();
+    renderSessions();
+    renderCurrentChat();
+  }
   await fetch("/clear", { method: "POST" });
-  document.getElementById("chat").innerHTML = "";
 }
+
+loadSessions();
 </script>
 </body>
 </html>
@@ -269,9 +497,20 @@ def estimate_tokens(contents_list) -> int:
                 total_chars += len(p.inline_data.data) // 2
     return max(1, total_chars // 3)
 
-def trim_history_to_budget(max_tokens: int = MAX_HISTORY_TOKENS):
-    while len(HISTORY) > 2 and estimate_tokens(HISTORY) > max_tokens:
-        del HISTORY[:2]
+def build_trimmed_history(raw_turns, max_tokens: int = MAX_HISTORY_TOKENS):
+    built = []
+    if not isinstance(raw_turns, list):
+        return built
+    for turn in raw_turns:
+        if not isinstance(turn, dict):
+            continue
+        role = turn.get("role")
+        txt = turn.get("text")
+        if role in ("user", "model") and isinstance(txt, str) and txt:
+            built.append(types.Content(role=role, parts=[types.Part.from_text(text=txt)]))
+    while len(built) > 2 and estimate_tokens(built) > max_tokens:
+        del built[:2]
+    return built
 
 @app.route("/")
 def index():
@@ -279,7 +518,6 @@ def index():
 
 @app.route("/clear", methods=["POST"])
 def clear():
-    HISTORY.clear()
     return jsonify({"ok": True})
 
 @app.route("/chat", methods=["POST"])
@@ -291,6 +529,7 @@ def chat():
         body = request.get_json(silent=True) or {}
         user_msg = (body.get("message") or "").strip()
         attachment = body.get("attachment")
+        client_history = body.get("history") or []
 
         found_urls = URL_PATTERN.findall(user_msg)
         has_url = len(found_urls) > 0
@@ -302,17 +541,13 @@ def chat():
                 enriched_text += fetch_url_summary(u)
 
         parts = []
-        history_user_parts = []
-
         if attachment and isinstance(attachment, dict):
             kind = attachment.get("kind")
             if kind == "image" and attachment.get("data"):
                 try:
                     raw_bytes = base64.b64decode(attachment["data"])
                     mime = attachment.get("mime_type") or "image/jpeg"
-                    img_part = types.Part.from_bytes(data=raw_bytes, mime_type=mime)
-                    parts.append(img_part)
-                    history_user_parts.append(img_part)
+                    parts.append(types.Part.from_bytes(data=raw_bytes, mime_type=mime))
                 except Exception as e:
                     return jsonify({"error": f"Görsel işlenemedi: {str(e)}"}), 400
             elif kind == "text" and attachment.get("text"):
@@ -321,13 +556,11 @@ def chat():
 
         if enriched_text:
             parts.append(types.Part.from_text(text=enriched_text))
-            history_user_parts.append(types.Part.from_text(text=enriched_text))
 
         if not parts:
             return jsonify({"error": "Boş mesaj gönderilemez."}), 400
 
-        trim_history_to_budget(MAX_HISTORY_TOKENS)
-        contents = list(HISTORY)
+        contents = build_trimmed_history(client_history, MAX_HISTORY_TOKENS)
         contents.append(types.Content(role="user", parts=parts))
 
         last_error = None
@@ -338,9 +571,6 @@ def chat():
                     contents=contents,
                 )
                 reply_text = response.text or "Yanıt üretilemedi."
-                HISTORY.append(types.Content(role="user", parts=history_user_parts))
-                HISTORY.append(types.Content(role="model", parts=[types.Part.from_text(text=reply_text)]))
-                trim_history_to_budget(MAX_HISTORY_TOKENS)
                 return jsonify({"reply": reply_text, "model": model_name})
             except Exception as e:
                 last_error = str(e)
