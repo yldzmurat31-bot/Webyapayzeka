@@ -27,7 +27,6 @@ PRO_MODELS = [
 ]
 
 MAX_HISTORY_TOKENS = 850_000
-HISTORY = []
 
 HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="tr">
@@ -39,7 +38,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   * { box-sizing: border-box; font-family: Arial, sans-serif; }
   body {
     margin: 0; background: #0f172a; color: #f8fafc;
-    display: flex; flex-direction: column; height: 100dvh;
+    display: flex; flex-direction: column; height: 100dvh; overflow: hidden;
   }
   #error-banner {
     display: none; background: #7f1d1d; color: #fecaca;
@@ -58,8 +57,46 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     padding: 12px 14px; background: #1e293b; border-bottom: 1px solid #334155;
     display: flex; justify-content: space-between; align-items: center; gap: 8px;
   }
-  header h1 { margin: 0; font-size: 16px; }
-  .h-actions { display: flex; gap: 8px; }
+  .header-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  header h1 {
+    margin: 0; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #drawer-backdrop {
+    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 30;
+  }
+  #drawer {
+    position: fixed; top: 0; left: -290px; width: 280px; max-width: 82vw; height: 100dvh;
+    background: #1e293b; border-right: 1px solid #334155; z-index: 40;
+    display: flex; flex-direction: column; transition: left 0.2s ease;
+  }
+  #drawer.open { left: 0; }
+  .drawer-top {
+    padding: 12px; border-bottom: 1px solid #334155; display: flex; flex-direction: column; gap: 8px;
+  }
+  .btn-new-chat {
+    background: #2563eb; color: #fff; border: none; border-radius: 8px;
+    padding: 10px 12px; font-weight: bold; cursor: pointer; text-align: left; font-size: 14px;
+  }
+  .drawer-section-title {
+    padding: 10px 14px 6px; font-size: 12px; color: #94a3b8; font-weight: bold;
+  }
+  #session-list {
+    flex: 1; overflow-y: auto; padding: 4px 8px 12px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .session-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 9px 10px; border-radius: 8px; background: #0f172a; border: 1px solid #334155;
+    cursor: pointer; font-size: 13px;
+  }
+  .session-item.active { border-color: #38bdf8; background: #172554; }
+  .session-title {
+    flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .session-del {
+    background: transparent; color: #f87171; border: none; cursor: pointer;
+    font-size: 14px; padding: 2px 6px; border-radius: 6px;
+  }
+  .session-del:hover { background: #334155; }
   #chat {
     flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px;
   }
@@ -91,7 +128,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     border: none; border-radius: 8px; padding: 10px 12px; cursor: pointer;
     font-weight: bold; color: #fff; background: #334155;
   }
-  .btn-download { background: #2563eb; }
+  .btn-menu { padding: 8px 11px; font-size: 16px; background: #334155; }
   .btn-plus { font-size: 18px; padding: 8px 13px; background: #0ea5e9; }
   .btn-send { background: #16a34a; }
   .btn-clear { background: #dc2626; }
@@ -135,12 +172,21 @@ window.addEventListener("unhandledrejection", function(ev) {
     <div id="error-text"></div>
   </div>
 
-  <header>
-    <h1>Webyapayzeka</h1>
-    <div class="h-actions">
-      <button type="button" id="btn-download" class="btn btn-download">İndir</button>
-      <button type="button" id="btn-clear" class="btn btn-clear">Temizle</button>
+  <div id="drawer-backdrop"></div>
+  <aside id="drawer">
+    <div class="drawer-top">
+      <button type="button" id="btn-new-chat" class="btn-new-chat">+ Yeni sohbet</button>
     </div>
+    <div class="drawer-section-title">Sohbetler</div>
+    <div id="session-list"></div>
+  </aside>
+
+  <header>
+    <div class="header-left">
+      <button type="button" id="btn-menu" class="btn btn-menu" title="Sohbetler">☰</button>
+      <h1 id="current-title">Webyapayzeka</h1>
+    </div>
+    <button type="button" id="btn-clear" class="btn btn-clear">Temizle</button>
   </header>
 
   <div id="chat"></div>
@@ -168,8 +214,12 @@ window.addEventListener("unhandledrejection", function(ev) {
 
 <script>
 (function() {
+  var STORAGE_KEY = "webyapayzeka_sessions_v1";
+  var ACTIVE_KEY = "webyapayzeka_active_session_v1";
+
   var attachedData = null;
-  var chatEntries = [];
+  var sessions = [];
+  var activeSessionId = null;
 
   function safeBind(id, eventName, handler) {
     var el = document.getElementById(id);
@@ -184,6 +234,154 @@ window.addEventListener("unhandledrejection", function(ev) {
         showErrorBox("Tuş/Olay Hatası (#" + id + " -> " + eventName + "): " + (err && (err.stack || err.message) ? (err.stack || err.message) : String(err)));
       }
     });
+  }
+
+  function loadSessions() {
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      sessions = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(sessions)) sessions = [];
+    } catch (_) {
+      sessions = [];
+    }
+
+    try {
+      activeSessionId = localStorage.getItem(ACTIVE_KEY);
+    } catch (_) {
+      activeSessionId = null;
+    }
+
+    if (!sessions.length) {
+      createNewSession(false);
+    } else if (!sessions.some(function(s) { return s.id === activeSessionId; })) {
+      activeSessionId = sessions[0].id;
+      try { localStorage.setItem(ACTIVE_KEY, activeSessionId); } catch (_) {}
+    }
+    renderSessions();
+    renderCurrentChat();
+  }
+
+  function saveSessions() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
+      if (activeSessionId) {
+        localStorage.setItem(ACTIVE_KEY, activeSessionId);
+      }
+    } catch (e) {
+      showErrorBox("Kayıt alanı dolu veya erişilemiyor: " + (e && e.message ? e.message : String(e)));
+    }
+  }
+
+  function getActiveSession() {
+    for (var i = 0; i < sessions.length; i++) {
+      if (sessions[i].id === activeSessionId) return sessions[i];
+    }
+    return null;
+  }
+
+  function createNewSession(shouldCloseDrawer) {
+    var id = "s_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+    var newSession = {
+      id: id,
+      title: "Yeni sohbet",
+      updatedAt: Date.now(),
+      messages: [],
+      turns: []
+    };
+    sessions.unshift(newSession);
+    activeSessionId = id;
+    saveSessions();
+    renderSessions();
+    renderCurrentChat();
+    if (shouldCloseDrawer) closeDrawer();
+  }
+
+  function selectSession(id) {
+    if (!sessions.some(function(s) { return s.id === id; })) return;
+    activeSessionId = id;
+    saveSessions();
+    renderSessions();
+    renderCurrentChat();
+    closeDrawer();
+  }
+
+  function deleteSession(event, id) {
+    if (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    sessions = sessions.filter(function(s) { return s.id !== id; });
+    if (!sessions.length) {
+      createNewSession(false);
+      return;
+    }
+    if (activeSessionId === id) {
+      activeSessionId = sessions[0].id;
+    }
+    saveSessions();
+    renderSessions();
+    renderCurrentChat();
+  }
+
+  function openDrawer() {
+    var drawer = document.getElementById("drawer");
+    var backdrop = document.getElementById("drawer-backdrop");
+    if (drawer) drawer.classList.add("open");
+    if (backdrop) backdrop.style.display = "block";
+    renderSessions();
+  }
+
+  function closeDrawer() {
+    var drawer = document.getElementById("drawer");
+    var backdrop = document.getElementById("drawer-backdrop");
+    var menu = document.getElementById("plus-menu");
+    if (drawer) drawer.classList.remove("open");
+    if (backdrop) backdrop.style.display = "none";
+    if (menu) menu.style.display = "none";
+  }
+
+  function renderSessions() {
+    var list = document.getElementById("session-list");
+    if (!list) return;
+    list.innerHTML = "";
+    for (var i = 0; i < sessions.length; i++) {
+      (function(s) {
+        var item = document.createElement("div");
+        item.className = "session-item" + (s.id === activeSessionId ? " active" : "");
+        item.addEventListener("click", function() { selectSession(s.id); });
+
+        var title = document.createElement("div");
+        title.className = "session-title";
+        title.textContent = s.title || "Yeni sohbet";
+
+        var delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "session-del";
+        delBtn.title = "Sil";
+        delBtn.textContent = "🗑";
+        delBtn.addEventListener("click", function(ev) { deleteSession(ev, s.id); });
+
+        item.appendChild(title);
+        item.appendChild(delBtn);
+        list.appendChild(item);
+      })(sessions[i]);
+    }
+  }
+
+  function renderCurrentChat() {
+    var s = getActiveSession();
+    var chat = document.getElementById("chat");
+    var titleEl = document.getElementById("current-title");
+    if (chat) chat.innerHTML = "";
+    if (!s) {
+      if (titleEl) titleEl.textContent = "Webyapayzeka";
+      return;
+    }
+    if (titleEl) titleEl.textContent = s.title || "Webyapayzeka";
+    var msgs = Array.isArray(s.messages) ? s.messages : [];
+    for (var i = 0; i < msgs.length; i++) {
+      appendMessageDOM(msgs[i].role, msgs[i].text, msgs[i].meta || "");
+    }
   }
 
   function togglePlusMenu() {
@@ -205,13 +403,6 @@ window.addEventListener("unhandledrejection", function(ev) {
     var nm = document.getElementById("attachment-name");
     if (bar) bar.style.display = "none";
     if (nm) nm.textContent = "";
-  }
-
-  function showAttachment(name) {
-    var bar = document.getElementById("attachment-bar");
-    var nm = document.getElementById("attachment-name");
-    if (nm) nm.textContent = "Ekli: " + name;
-    if (bar) bar.style.display = "flex";
   }
 
   function handleFileSelect(event) {
@@ -251,7 +442,14 @@ window.addEventListener("unhandledrejection", function(ev) {
     event.target.value = "";
   }
 
-  function appendMessage(role, text, metaText) {
+  function showAttachment(name) {
+    var bar = document.getElementById("attachment-bar");
+    var nm = document.getElementById("attachment-name");
+    if (nm) nm.textContent = "Ekli: " + name;
+    if (bar) bar.style.display = "flex";
+  }
+
+  function appendMessageDOM(role, text, metaText) {
     var chat = document.getElementById("chat");
     if (!chat) return;
     var div = document.createElement("div");
@@ -265,30 +463,22 @@ window.addEventListener("unhandledrejection", function(ev) {
     }
     chat.appendChild(div);
     chat.scrollTop = chat.scrollHeight;
-    chatEntries.push({ role: role, text: text });
   }
 
-  function downloadTxt() {
-    if (!chatEntries.length) {
-      showErrorBox("İndirilecek mesaj bulunmuyor.");
-      return;
+  function recordMessage(role, text, metaText) {
+    var s = getActiveSession();
+    if (!s) return;
+    s.messages = s.messages || [];
+    s.messages.push({ role: role, text: text, meta: metaText || "" });
+    if (role === "user" && (!s.title || s.title === "Yeni sohbet")) {
+      var cleanTitle = text.replace(/\[[^\]]+\]/g, "").trim() || text;
+      s.title = cleanTitle.slice(0, 36);
+      var titleEl = document.getElementById("current-title");
+      if (titleEl) titleEl.textContent = s.title;
     }
-    var lines = chatEntries.map(function(item) {
-      var speaker = item.role === "user" ? "Sen" : "Webyapayzeka";
-      return speaker + ":\\n" + item.text;
-    });
-    var blob = new Blob([lines.join("\\n\\n----------------------------------------\\n\\n")], {
-      type: "text/plain;charset=utf-8"
-    });
-    var url = URL.createObjectURL(blob);
-    var link = document.createElement("a");
-    var stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-    link.href = url;
-    link.download = "webyapayzeka_" + stamp + ".txt";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+    s.updatedAt = Date.now();
+    saveSessions();
+    renderSessions();
   }
 
   function sendMsg() {
@@ -297,12 +487,21 @@ window.addEventListener("unhandledrejection", function(ev) {
     var text = input.value.trim();
     if (!text && !attachedData) return;
 
-    var userLabel = attachedData ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]") : text;
-    appendMessage("user", userLabel, "");
+    var s = getActiveSession();
+    if (!s) {
+      createNewSession(false);
+      s = getActiveSession();
+    }
 
+    var userLabel = attachedData ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]") : text;
+    appendMessageDOM("user", userLabel, "");
+    recordMessage("user", userLabel, "");
+
+    var currentAttachment = attachedData;
     var payload = {
       message: text,
-      attachment: attachedData
+      attachment: currentAttachment,
+      history: (s && Array.isArray(s.turns)) ? s.turns : []
     };
 
     input.value = "";
@@ -322,38 +521,55 @@ window.addEventListener("unhandledrejection", function(ev) {
       var data;
       try {
         data = JSON.parse(obj.rawText);
-      } catch (parseErr) {
-        var msg1 = "Sunucu JSON dışı yanıt döndürdü (HTTP " + obj.status + "): " + obj.rawText.slice(0, 300);
-        showErrorBox(msg1);
-        appendMessage("bot", msg1, "");
+      } catch (_) {
+        var errMsg1 = "Sunucu JSON dışı yanıt döndürdü (HTTP " + obj.status + ").";
+        showErrorBox(errMsg1);
+        appendMessageDOM("bot", errMsg1, "");
+        recordMessage("bot", errMsg1, "");
         return;
       }
 
       if (!obj.ok || data.error) {
-        var msg2 = "Sunucu Hatası: " + (data.error || ("HTTP " + obj.status));
-        showErrorBox(msg2);
-        appendMessage("bot", msg2, "");
+        var errMsg2 = "Hata: " + (data.error || ("HTTP " + obj.status));
+        showErrorBox(errMsg2);
+        appendMessageDOM("bot", errMsg2, "");
+        recordMessage("bot", errMsg2, "");
       } else {
-        appendMessage("bot", data.reply, "Model: " + data.model);
+        var meta = "Model: " + data.model;
+        appendMessageDOM("bot", data.reply, meta);
+        recordMessage("bot", data.reply, meta);
+
+        if (s) {
+          var storedUserText = currentAttachment && currentAttachment.kind === "text"
+            ? ((text ? text + "\n\n" : "") + "[Dosya İçeriği - " + currentAttachment.name + "]:\n" + currentAttachment.text)
+            : (text || (currentAttachment ? "[Görsel: " + currentAttachment.name + "]" : ""));
+          s.turns = s.turns || [];
+          s.turns.push({ role: "user", text: storedUserText });
+          s.turns.push({ role: "model", text: data.reply });
+          saveSessions();
+        }
       }
     })
     .catch(function(err) {
-      var msg3 = "Ağ/Fetch Hatası: " + (err && (err.stack || err.message) ? (err.stack || err.message) : String(err));
-      showErrorBox(msg3);
-      appendMessage("bot", msg3, "");
+      var errMsg3 = "Bağlantı hatası: " + (err && err.message ? err.message : String(err));
+      showErrorBox(errMsg3);
+      appendMessageDOM("bot", errMsg3, "");
+      recordMessage("bot", errMsg3, "");
     });
   }
 
-  function clearChat() {
-    fetch("/clear", { method: "POST" })
-      .then(function() {
-        var chat = document.getElementById("chat");
-        if (chat) chat.innerHTML = "";
-        chatEntries.length = 0;
-      })
-      .catch(function(err) {
-        showErrorBox("Temizleme Hatası: " + (err && err.message ? err.message : String(err)));
-      });
+  function clearCurrentChat() {
+    var s = getActiveSession();
+    if (s) {
+      s.messages = [];
+      s.turns = [];
+      s.title = "Yeni sohbet";
+      s.updatedAt = Date.now();
+      saveSessions();
+      renderSessions();
+      renderCurrentChat();
+    }
+    fetch("/clear", { method: "POST" }).catch(function() {});
   }
 
   safeBind("error-clear", "click", function() {
@@ -362,8 +578,10 @@ window.addEventListener("unhandledrejection", function(ev) {
     if (body) body.textContent = "";
     if (banner) banner.style.display = "none";
   });
-  safeBind("btn-download", "click", downloadTxt);
-  safeBind("btn-clear", "click", clearChat);
+  safeBind("drawer-backdrop", "click", closeDrawer);
+  safeBind("btn-menu", "click", openDrawer);
+  safeBind("btn-new-chat", "click", function() { createNewSession(true); });
+  safeBind("btn-clear", "click", clearCurrentChat);
   safeBind("btn-plus", "click", togglePlusMenu);
   safeBind("opt-camera", "click", function() { triggerInput("camera"); });
   safeBind("opt-gallery", "click", function() { triggerInput("gallery"); });
@@ -373,17 +591,18 @@ window.addEventListener("unhandledrejection", function(ev) {
   safeBind("input-camera", "change", handleFileSelect);
   safeBind("input-gallery", "change", handleFileSelect);
   safeBind("input-file", "change", handleFileSelect);
-  safeBind("prompt", "keydown", function(e) {
+    safeBind("prompt", "keydown", function(e) {
     if (e && e.key === "Enter") {
       e.preventDefault();
       sendMsg();
     }
   });
+
+  loadSessions();
 })();
 </script>
 </body>
-</html>
-"""
+</html>"""
 
 URL_PATTERN = re.compile(r"https?://[^\s<>'\"]+", re.IGNORECASE)
 
@@ -418,9 +637,20 @@ def estimate_tokens(contents_list) -> int:
                 total_chars += len(p.inline_data.data) // 2
     return max(1, total_chars // 3)
 
-def trim_history_to_budget(max_tokens: int = MAX_HISTORY_TOKENS):
-    while len(HISTORY) > 2 and estimate_tokens(HISTORY) > max_tokens:
-        del HISTORY[:2]
+def build_trimmed_history(raw_turns, max_tokens: int = MAX_HISTORY_TOKENS):
+    built = []
+    if not isinstance(raw_turns, list):
+        return built
+    for turn in raw_turns:
+        if not isinstance(turn, dict):
+            continue
+        role = turn.get("role")
+        txt = turn.get("text")
+        if role in ("user", "model") and isinstance(txt, str) and txt:
+            built.append(types.Content(role=role, parts=[types.Part.from_text(text=txt)]))
+    while len(built) > 2 and estimate_tokens(built) > max_tokens:
+        del built[:2]
+    return built
 
 @app.route("/")
 def index():
@@ -428,7 +658,6 @@ def index():
 
 @app.route("/clear", methods=["POST"])
 def clear():
-    HISTORY.clear()
     return jsonify({"ok": True})
 
 @app.route("/chat", methods=["POST"])
@@ -440,6 +669,7 @@ def chat():
         body = request.get_json(silent=True) or {}
         user_msg = (body.get("message") or "").strip()
         attachment = body.get("attachment")
+        client_history = body.get("history") or []
 
         found_urls = URL_PATTERN.findall(user_msg)
         has_url = len(found_urls) > 0
@@ -451,17 +681,13 @@ def chat():
                 enriched_text += fetch_url_summary(u)
 
         parts = []
-        history_user_parts = []
-
         if attachment and isinstance(attachment, dict):
             kind = attachment.get("kind")
             if kind == "image" and attachment.get("data"):
                 try:
                     raw_bytes = base64.b64decode(attachment["data"])
                     mime = attachment.get("mime_type") or "image/jpeg"
-                    img_part = types.Part.from_bytes(data=raw_bytes, mime_type=mime)
-                    parts.append(img_part)
-                    history_user_parts.append(img_part)
+                    parts.append(types.Part.from_bytes(data=raw_bytes, mime_type=mime))
                 except Exception as e:
                     return jsonify({"error": f"Görsel işlenemedi: {str(e)}"}), 400
             elif kind == "text" and attachment.get("text"):
@@ -470,13 +696,11 @@ def chat():
 
         if enriched_text:
             parts.append(types.Part.from_text(text=enriched_text))
-            history_user_parts.append(types.Part.from_text(text=enriched_text))
 
         if not parts:
             return jsonify({"error": "Boş mesaj gönderilemez."}), 400
 
-        trim_history_to_budget(MAX_HISTORY_TOKENS)
-        contents = list(HISTORY)
+        contents = build_trimmed_history(client_history, MAX_HISTORY_TOKENS)
         contents.append(types.Content(role="user", parts=parts))
 
         last_error = None
@@ -487,9 +711,6 @@ def chat():
                     contents=contents,
                 )
                 reply_text = response.text or "Yanıt üretilemedi."
-                HISTORY.append(types.Content(role="user", parts=history_user_parts))
-                HISTORY.append(types.Content(role="model", parts=[types.Part.from_text(text=reply_text)]))
-                trim_history_to_budget(MAX_HISTORY_TOKENS)
                 return jsonify({"reply": reply_text, "model": model_name})
             except Exception as e:
                 last_error = str(e)
