@@ -140,8 +140,7 @@ function handleFileSelect(event) {
   const reader = new FileReader();
   if (file.type.startsWith("image/")) {
     reader.onload = function(e) {
-      const base64Full = e.target.result;
-      const base64Clean = base64Full.split(",")[1];
+      const base64Clean = e.target.result.split(",")[1];
       attachedData = {
         kind: "image",
         name: file.name,
@@ -325,3 +324,4 @@ def chat():
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
+            
