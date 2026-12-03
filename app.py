@@ -41,6 +41,19 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     margin: 0; background: #0f172a; color: #f8fafc;
     display: flex; flex-direction: column; height: 100dvh;
   }
+  #error-banner {
+    display: none; background: #7f1d1d; color: #fecaca;
+    border-bottom: 2px solid #ef4444; padding: 10px 12px;
+    font-size: 12px; line-height: 1.4; word-break: break-word; z-index: 999;
+  }
+  #error-banner .err-top {
+    display: flex; justify-content: space-between; align-items: center;
+    gap: 8px; margin-bottom: 4px; font-weight: bold;
+  }
+  #error-clear {
+    background: #ef4444; color: #fff; border: none; border-radius: 6px;
+    padding: 3px 8px; font-size: 11px; cursor: pointer;
+  }
   header {
     padding: 12px 14px; background: #1e293b; border-bottom: 1px solid #334155;
     display: flex; justify-content: space-between; align-items: center; gap: 8px;
@@ -87,177 +100,286 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     background: #0f172a; color: #fff; font-size: 14px;
   }
 </style>
+<script>
+function showErrorBox(detailText) {
+  try {
+    var banner = document.getElementById("error-banner");
+    var body = document.getElementById("error-text");
+    if (banner && body) {
+      banner.style.display = "block";
+      body.textContent = (body.textContent ? body.textContent + "\\n----------------\\n" : "") + detailText;
+    }
+  } catch (_) {}
+}
+
+window.addEventListener("error", function(ev) {
+  var msg = ev && ev.message ? ev.message : String(ev);
+  var src = ev && ev.filename ? ev.filename : "";
+  var line = ev && ev.lineno ? ev.lineno : "?";
+  var col = ev && ev.colno ? ev.colno : "?";
+  showErrorBox("JS Hata: " + msg + " | Satır: " + line + ":" + col + (src ? " | Kaynak: " + src : ""));
+});
+
+window.addEventListener("unhandledrejection", function(ev) {
+  var reason = ev && ev.reason ? (ev.reason.stack || ev.reason.message || String(ev.reason)) : "Bilinmeyen promise hatası";
+  showErrorBox("Promise Hatası: " + reason);
+});
+</script>
 </head>
 <body>
+  <div id="error-banner">
+    <div class="err-top">
+      <span>⚠️ Hata Yakalandı</span>
+      <button type="button" id="error-clear">Kapat</button>
+    </div>
+    <div id="error-text"></div>
+  </div>
+
   <header>
     <h1>Webyapayzeka</h1>
     <div class="h-actions">
-      <button type="button" class="btn btn-download" onclick="downloadTxt()">İndir</button>
-      <button type="button" class="btn btn-clear" onclick="clearChat()">Temizle</button>
+      <button type="button" id="btn-download" class="btn btn-download">İndir</button>
+      <button type="button" id="btn-clear" class="btn btn-clear">Temizle</button>
     </div>
   </header>
 
   <div id="chat"></div>
 
   <div id="plus-menu">
-    <button type="button" onclick="triggerInput('camera')">📷 Kamera</button>
-    <button type="button" onclick="triggerInput('gallery')">🖼️ Galeri</button>
-    <button type="button" onclick="triggerInput('file')">📄 Dosya</button>
+    <button type="button" id="opt-camera">📷 Kamera</button>
+    <button type="button" id="opt-gallery">🖼️ Galeri</button>
+    <button type="button" id="opt-file">📄 Dosya</button>
   </div>
 
-  <input type="file" id="input-camera" accept="image/*" capture="environment" style="display:none" onchange="handleFileSelect(event)" />
-  <input type="file" id="input-gallery" accept="image/*" style="display:none" onchange="handleFileSelect(event)" />
-  <input type="file" id="input-file" accept=".txt,.md,.csv,.json,.py,.html,.log" style="display:none" onchange="handleFileSelect(event)" />
+  <input type="file" id="input-camera" accept="image/*" capture="environment" style="display:none" />
+  <input type="file" id="input-gallery" accept="image/*" style="display:none" />
+  <input type="file" id="input-file" accept=".txt,.md,.csv,.json,.py,.html,.log" style="display:none" />
 
   <div id="attachment-bar">
     <span id="attachment-name"></span>
-    <button type="button" class="btn" style="padding:4px 8px;font-size:11px;background:#dc2626" onclick="clearAttachment()">Kaldır</button>
+    <button type="button" id="btn-remove-att" class="btn" style="padding:4px 8px;font-size:11px;background:#dc2626">Kaldır</button>
   </div>
 
   <footer>
-    <button type="button" class="btn btn-plus" onclick="togglePlusMenu()">+</button>
-    <input type="text" id="prompt" placeholder="Mesajını veya linkini yaz..." onkeydown="if(event.key==='Enter') sendMsg()" />
-    <button type="button" class="btn btn-send" onclick="sendMsg()">Gönder</button>
+    <button type="button" id="btn-plus" class="btn btn-plus">+</button>
+    <input type="text" id="prompt" placeholder="Mesajını veya linkini yaz..." />
+    <button type="button" id="btn-send" class="btn btn-send">Gönder</button>
   </footer>
 
 <script>
-let attachedData = null;
-const chatEntries = [];
+(function() {
+  var attachedData = null;
+  var chatEntries = [];
 
-function togglePlusMenu() {
-  const menu = document.getElementById("plus-menu");
-  menu.style.display = (menu.style.display === "flex") ? "none" : "flex";
-}
-
-function triggerInput(kind) {
-  document.getElementById("plus-menu").style.display = "none";
-  document.getElementById("input-" + kind).click();
-}
-
-function clearAttachment() {
-  attachedData = null;
-  document.getElementById("attachment-bar").style.display = "none";
-  document.getElementById("attachment-name").textContent = "";
-}
-
-function handleFileSelect(event) {
-  const file = event.target.files[0];
-  if (!file) return;
-
-  const reader = new FileReader();
-  if (file.type.startsWith("image/")) {
-    reader.onload = function(e) {
-      const base64Clean = e.target.result.split(",")[1];
-      attachedData = {
-        kind: "image",
-        name: file.name,
-        mime_type: file.type || "image/jpeg",
-        data: base64Clean
-      };
-      showAttachment(file.name);
-    };
-    reader.readAsDataURL(file);
-  } else {
-    reader.onload = function(e) {
-      attachedData = {
-        kind: "text",
-        name: file.name,
-        text: e.target.result
-      };
-      showAttachment(file.name);
-    };
-    reader.readAsText(file, "UTF-8");
+  function safeBind(id, eventName, handler) {
+    var el = document.getElementById(id);
+    if (!el) {
+      showErrorBox("Eksik element: #" + id);
+      return;
+    }
+    el.addEventListener(eventName, function(e) {
+      try {
+        handler(e);
+      } catch (err) {
+        showErrorBox("Tuş/Olay Hatası (#" + id + " -> " + eventName + "): " + (err && (err.stack || err.message) ? (err.stack || err.message) : String(err)));
+      }
+    });
   }
-  event.target.value = "";
-}
 
-function showAttachment(name) {
-  document.getElementById("attachment-name").textContent = "Ekli: " + name;
-  document.getElementById("attachment-bar").style.display = "flex";
-}
-
-function appendMessage(role, text, metaText = "") {
-  const chat = document.getElementById("chat");
-  const div = document.createElement("div");
-  div.className = "msg " + role;
-  div.textContent = text;
-  if (metaText) {
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    meta.textContent = metaText;
-    div.appendChild(meta);
+  function togglePlusMenu() {
+    var menu = document.getElementById("plus-menu");
+    if (!menu) return;
+    menu.style.display = (menu.style.display === "flex") ? "none" : "flex";
   }
-  chat.appendChild(div);
-  chat.scrollTop = chat.scrollHeight;
-  chatEntries.push({ role, text });
-}
 
-function downloadTxt() {
-  if (!chatEntries.length) return;
-  const lines = chatEntries.map(item => {
-    const speaker = item.role === "user" ? "Sen" : "Webyapayzeka";
-    return speaker + ":\n" + item.text;
-  });
-  const blob = new Blob([lines.join("\n\n----------------------------------------\n\n")], {
-    type: "text/plain;charset=utf-8"
-  });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-  link.href = url;
-  link.download = "webyapayzeka_" + stamp + ".txt";
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+  function triggerInput(kind) {
+    var menu = document.getElementById("plus-menu");
+    if (menu) menu.style.display = "none";
+    var inp = document.getElementById("input-" + kind);
+    if (inp) inp.click();
+  }
 
-async function sendMsg() {
-  const input = document.getElementById("prompt");
-  const text = input.value.trim();
-  if (!text && !attachedData) return;
+  function clearAttachment() {
+    attachedData = null;
+    var bar = document.getElementById("attachment-bar");
+    var nm = document.getElementById("attachment-name");
+    if (bar) bar.style.display = "none";
+    if (nm) nm.textContent = "";
+  }
 
-  const userLabel = attachedData ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]") : text;
-  appendMessage("user", userLabel);
+  function showAttachment(name) {
+    var bar = document.getElementById("attachment-bar");
+    var nm = document.getElementById("attachment-name");
+    if (nm) nm.textContent = "Ekli: " + name;
+    if (bar) bar.style.display = "flex";
+  }
 
-  const payload = {
-    message: text,
-    attachment: attachedData
-  };
+  function handleFileSelect(event) {
+    var files = event && event.target ? event.target.files : null;
+    var file = files && files[0] ? files[0] : null;
+    if (!file) return;
 
-  input.value = "";
-  clearAttachment();
+    var reader = new FileReader();
+    reader.onerror = function() {
+      showErrorBox("Dosya okuma hatası: " + file.name);
+    };
 
-  try {
-    const res = await fetch("/chat", {
+    if (file.type && file.type.indexOf("image/") === 0) {
+      reader.onload = function(e) {
+        var resStr = String(e.target.result || "");
+        var commaIdx = resStr.indexOf(",");
+        attachedData = {
+          kind: "image",
+          name: file.name,
+          mime_type: file.type || "image/jpeg",
+          data: commaIdx >= 0 ? resStr.slice(commaIdx + 1) : resStr
+        };
+        showAttachment(file.name);
+      };
+      reader.readAsDataURL(file);
+    } else {
+      reader.onload = function(e) {
+        attachedData = {
+          kind: "text",
+          name: file.name,
+          text: String(e.target.result || "")
+        };
+        showAttachment(file.name);
+      };
+      reader.readAsText(file, "UTF-8");
+    }
+    event.target.value = "";
+  }
+
+  function appendMessage(role, text, metaText) {
+    var chat = document.getElementById("chat");
+    if (!chat) return;
+    var div = document.createElement("div");
+    div.className = "msg " + role;
+    div.textContent = text;
+    if (metaText) {
+      var meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = metaText;
+      div.appendChild(meta);
+    }
+    chat.appendChild(div);
+    chat.scrollTop = chat.scrollHeight;
+    chatEntries.push({ role: role, text: text });
+  }
+
+  function downloadTxt() {
+    if (!chatEntries.length) {
+      showErrorBox("İndirilecek mesaj bulunmuyor.");
+      return;
+    }
+    var lines = chatEntries.map(function(item) {
+      var speaker = item.role === "user" ? "Sen" : "Webyapayzeka";
+      return speaker + ":\\n" + item.text;
+    });
+    var blob = new Blob([lines.join("\\n\\n----------------------------------------\\n\\n")], {
+      type: "text/plain;charset=utf-8"
+    });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement("a");
+    var stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    link.href = url;
+    link.download = "webyapayzeka_" + stamp + ".txt";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  function sendMsg() {
+    var input = document.getElementById("prompt");
+    if (!input) return;
+    var text = input.value.trim();
+    if (!text && !attachedData) return;
+
+    var userLabel = attachedData ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]") : text;
+    appendMessage("user", userLabel, "");
+
+    var payload = {
+      message: text,
+      attachment: attachedData
+    };
+
+    input.value = "";
+    clearAttachment();
+
+    fetch("/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
+    })
+    .then(function(res) {
+      return res.text().then(function(rawText) {
+        return { ok: res.ok, status: res.status, rawText: rawText };
+      });
+    })
+    .then(function(obj) {
+      var data;
+      try {
+        data = JSON.parse(obj.rawText);
+      } catch (parseErr) {
+        var msg1 = "Sunucu JSON dışı yanıt döndürdü (HTTP " + obj.status + "): " + obj.rawText.slice(0, 300);
+        showErrorBox(msg1);
+        appendMessage("bot", msg1, "");
+        return;
+      }
+
+      if (!obj.ok || data.error) {
+        var msg2 = "Sunucu Hatası: " + (data.error || ("HTTP " + obj.status));
+        showErrorBox(msg2);
+        appendMessage("bot", msg2, "");
+      } else {
+        appendMessage("bot", data.reply, "Model: " + data.model);
+      }
+    })
+    .catch(function(err) {
+      var msg3 = "Ağ/Fetch Hatası: " + (err && (err.stack || err.message) ? (err.stack || err.message) : String(err));
+      showErrorBox(msg3);
+      appendMessage("bot", msg3, "");
     });
-    const rawText = await res.text();
-    let data;
-    try {
-      data = JSON.parse(rawText);
-    } catch (_) {
-      appendMessage("bot", "Sunucu JSON dışı yanıt döndürdü (HTTP " + res.status + ").");
-      return;
-    }
-
-    if (!res.ok || data.error) {
-      appendMessage("bot", "Hata: " + (data.error || ("HTTP " + res.status)));
-    } else {
-      appendMessage("bot", data.reply, "Model: " + data.model);
-    }
-  } catch (err) {
-    appendMessage("bot", "Bağlantı hatası: " + err.message);
   }
-}
 
-async function clearChat() {
-  await fetch("/clear", { method: "POST" });
-  document.getElementById("chat").innerHTML = "";
-  chatEntries.length = 0;
-}
+  function clearChat() {
+    fetch("/clear", { method: "POST" })
+      .then(function() {
+        var chat = document.getElementById("chat");
+        if (chat) chat.innerHTML = "";
+        chatEntries.length = 0;
+      })
+      .catch(function(err) {
+        showErrorBox("Temizleme Hatası: " + (err && err.message ? err.message : String(err)));
+      });
+  }
+
+  safeBind("error-clear", "click", function() {
+    var banner = document.getElementById("error-banner");
+    var body = document.getElementById("error-text");
+    if (body) body.textContent = "";
+    if (banner) banner.style.display = "none";
+  });
+  safeBind("btn-download", "click", downloadTxt);
+  safeBind("btn-clear", "click", clearChat);
+  safeBind("btn-plus", "click", togglePlusMenu);
+  safeBind("opt-camera", "click", function() { triggerInput("camera"); });
+  safeBind("opt-gallery", "click", function() { triggerInput("gallery"); });
+  safeBind("opt-file", "click", function() { triggerInput("file"); });
+  safeBind("btn-remove-att", "click", clearAttachment);
+  safeBind("btn-send", "click", sendMsg);
+  safeBind("input-camera", "change", handleFileSelect);
+  safeBind("input-gallery", "change", handleFileSelect);
+  safeBind("input-file", "change", handleFileSelect);
+  safeBind("prompt", "keydown", function(e) {
+    if (e && e.key === "Enter") {
+      e.preventDefault();
+      sendMsg();
+    }
+  });
+})();
 </script>
 </body>
 </html>
@@ -380,4 +502,3 @@ def chat():
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
-                         
