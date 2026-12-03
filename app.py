@@ -28,8 +28,7 @@ PRO_MODELS = [
 
 MAX_HISTORY_TOKENS = 850_000
 
-HTML_TEMPLATE = """
-<!DOCTYPE html>
+HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="tr">
 <head>
 <meta charset="UTF-8" />
@@ -37,15 +36,19 @@ HTML_TEMPLATE = """
 <title>Webyapayzeka</title>
 <style>
   * { box-sizing: border-box; font-family: Arial, sans-serif; }
-  body {
-    margin: 0; background: #0f172a; color: #f8fafc;
-    display: flex; flex-direction: column; height: 100vh; overflow: hidden;
+  html, body {
+    margin: 0; padding: 0; background: #0f172a; color: #f8fafc;
+    height: 100dvh; width: 100%; overflow: hidden;
+  }
+  .app-shell {
+    display: flex; flex-direction: column; height: 100dvh; width: 100%;
   }
   header {
+    flex-shrink: 0;
     padding: 12px 14px; background: #1e293b; border-bottom: 1px solid #334155;
     display: flex; justify-content: space-between; align-items: center; gap: 8px;
   }
-  .header-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .header-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
   header h1 {
     margin: 0; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
@@ -53,7 +56,7 @@ HTML_TEMPLATE = """
     display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 30;
   }
   #drawer {
-    position: fixed; top: 0; left: -290px; width: 280px; max-width: 82vw; height: 100vh;
+    position: fixed; top: 0; left: -300px; width: 280px; max-width: 82vw; height: 100dvh;
     background: #1e293b; border-right: 1px solid #334155; z-index: 40;
     display: flex; flex-direction: column; transition: left 0.2s ease;
   }
@@ -78,15 +81,15 @@ HTML_TEMPLATE = """
   }
   .session-item.active { border-color: #38bdf8; background: #172554; }
   .session-title {
-    flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .session-del {
-    background: transparent; color: #f87171; border: none; cursor: pointer;
-    font-size: 14px; padding: 2px 6px; border-radius: 6px;
+    flex-shrink: 0; background: #334155; color: #f87171; border: none; cursor: pointer;
+    font-size: 14px; padding: 4px 8px; border-radius: 6px;
   }
-  .session-del:hover { background: #334155; }
   #chat {
-    flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    flex: 1; min-height: 0; overflow-y: auto; padding: 14px;
+    display: flex; flex-direction: column; gap: 10px;
   }
   .msg {
     max-width: 85%; padding: 10px 12px; border-radius: 12px;
@@ -96,32 +99,34 @@ HTML_TEMPLATE = """
   .bot { align-self: flex-start; background: #1e293b; border: 1px solid #334155; }
   .meta { font-size: 11px; color: #94a3b8; margin-top: 6px; }
   #attachment-bar {
+    flex-shrink: 0;
     display: none; padding: 6px 12px; background: #1e293b; border-top: 1px solid #334155;
     font-size: 12px; color: #cbd5e1; align-items: center; justify-content: space-between;
   }
   #plus-menu {
-    display: none; position: fixed; bottom: 68px; left: 12px;
+    display: none; position: fixed; bottom: 72px; left: 12px;
     background: #1e293b; border: 1px solid #475569; border-radius: 10px;
-    padding: 6px; flex-direction: column; gap: 4px; z-index: 20;
+    padding: 6px; flex-direction: column; gap: 4px; z-index: 25;
   }
   #plus-menu button {
     background: #334155; color: #fff; border: none; padding: 8px 12px;
     border-radius: 8px; text-align: left; cursor: pointer; font-size: 13px;
   }
   footer {
+    flex-shrink: 0;
     padding: 10px; background: #1e293b; border-top: 1px solid #334155;
-    display: flex; gap: 8px; align-items: center;
+    display: flex; gap: 8px; align-items: center; z-index: 15;
   }
   .btn {
     border: none; border-radius: 8px; padding: 10px 12px; cursor: pointer;
-    font-weight: bold; color: #fff; background: #334155;
+    font-weight: bold; color: #fff; background: #334155; flex-shrink: 0;
   }
   .btn-menu { padding: 8px 11px; font-size: 16px; background: #334155; }
   .btn-plus { font-size: 18px; padding: 8px 13px; background: #0ea5e9; }
   .btn-send { background: #16a34a; }
   .btn-clear { background: #dc2626; }
   #prompt {
-    flex: 1; padding: 10px; border-radius: 8px; border: 1px solid #475569;
+    flex: 1; min-width: 0; padding: 10px; border-radius: 8px; border: 1px solid #475569;
     background: #0f172a; color: #fff; font-size: 14px;
   }
 </style>
@@ -130,69 +135,61 @@ HTML_TEMPLATE = """
   <div id="drawer-backdrop" onclick="closeDrawer()"></div>
   <aside id="drawer">
     <div class="drawer-top">
-      <button class="btn-new-chat" onclick="createNewSession()">+ Yeni sohbet</button>
+      <button type="button" class="btn-new-chat" onclick="createNewSession(true)">+ Yeni sohbet</button>
     </div>
     <div class="drawer-section-title">Sohbetler</div>
     <div id="session-list"></div>
   </aside>
 
-  <header>
-    <div class="header-left">
-      <button class="btn btn-menu" onclick="openDrawer()" title="Sohbetler">☰</button>
-      <h1 id="current-title">Webyapayzeka</h1>
+  <div class="app-shell">
+    <header>
+      <div class="header-left">
+        <button type="button" class="btn btn-menu" onclick="openDrawer()" title="Sohbetler">☰</button>
+        <h1 id="current-title">Webyapayzeka</h1>
+      </div>
+      <button type="button" class="btn btn-clear" onclick="clearCurrentChat()">Temizle</button>
+    </header>
+
+    <div id="chat"></div>
+
+    <div id="plus-menu">
+      <button type="button" onclick="triggerInput('camera')">📷 Kamera</button>
+      <button type="button" onclick="triggerInput('gallery')">🖼️ Galeri</button>
+      <button type="button" onclick="triggerInput('file')">📄 Dosya</button>
     </div>
-    <button class="btn btn-clear" onclick="clearCurrentChat()">Temizle</button>
-  </header>
 
-  <div id="chat"></div>
+    <input type="file" id="input-camera" accept="image/*" capture="environment" style="display:none" onchange="handleFileSelect(event)" />
+    <input type="file" id="input-gallery" accept="image/*" style="display:none" onchange="handleFileSelect(event)" />
+    <input type="file" id="input-file" accept=".txt,.md,.csv,.json,.py,.html,.log" style="display:none" onchange="handleFileSelect(event)" />
 
-  <div id="plus-menu">
-    <button onclick="triggerInput('camera')">📷 Kamera</button>
-    <button onclick="triggerInput('gallery')">🖼️ Galeri</button>
-    <button onclick="triggerInput('file')">📄 Dosya</button>
+    <div id="attachment-bar">
+      <span id="attachment-name"></span>
+      <button type="button" class="btn" style="padding:4px 8px;font-size:11px;background:#dc2626" onclick="clearAttachment()">Kaldır</button>
+    </div>
+
+    <footer>
+      <button type="button" class="btn btn-plus" onclick="togglePlusMenu()">+</button>
+      <input type="text" id="prompt" placeholder="Mesajını veya linkini yaz..." onkeydown="if(event.key==='Enter') sendMsg()" />
+      <button type="button" class="btn btn-send" onclick="sendMsg()">Gönder</button>
+    </footer>
   </div>
-
-  <input type="file" id="input-camera" accept="image/*" capture="environment" style="display:none" onchange="handleFileSelect(event)" />
-  <input type="file" id="input-gallery" accept="image/*" style="display:none" onchange="handleFileSelect(event)" />
-  <input type="file" id="input-file" accept=".txt,.md,.csv,.json,.py,.html,.log" style="display:none" onchange="handleFileSelect(event)" />
-
-  <div id="attachment-bar">
-    <span id="attachment-name"></span>
-    <button class="btn" style="padding:4px 8px;font-size:11px;background:#dc2626" onclick="clearAttachment()">Kaldır</button>
-  </div>
-
-  <footer>
-    <button class="btn btn-plus" onclick="togglePlusMenu()">+</button>
-    <input type="text" id="prompt" placeholder="Mesajını veya linkini yaz..." onkeydown="if(event.key==='Enter') sendMsg()" />
-    <button class="btn btn-send" onclick="sendMsg()">Gönder</button>
-  </footer>
 
 <script>
-const STORAGE_KEY = "webyapayzeka_sessions_v1";
-const ACTIVE_KEY = "webyapayzeka_active_session_v1";
+const STORAGE_KEY = "webyapayzeka_sessions_v2";
+const ACTIVE_KEY = "webyapayzeka_active_session_v2";
 
 let attachedData = null;
 let sessions = [];
 let activeSessionId = null;
 
-function loadSessions() {
+function safeLoadStorage() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    sessions = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(sessions)) sessions = [];
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
   } catch (_) {
-    sessions = [];
+    return [];
   }
-
-  activeSessionId = localStorage.getItem(ACTIVE_KEY);
-  if (!sessions.length) {
-    createNewSession(false);
-  } else if (!sessions.some(s => s.id === activeSessionId)) {
-    activeSessionId = sessions[0].id;
-    localStorage.setItem(ACTIVE_KEY, activeSessionId);
-  }
-  renderSessions();
-  renderCurrentChat();
 }
 
 function saveSessions() {
@@ -201,8 +198,19 @@ function saveSessions() {
     if (activeSessionId) {
       localStorage.setItem(ACTIVE_KEY, activeSessionId);
     }
-  } catch (e) {
-    console.warn("Kayıt alanı dolu olabilir:", e);
+  } catch (_) {
+    // Depolama kotası aşılırsa en eski oturumdan itibaren kırpıp tekrar dene
+    while (sessions.length > 1) {
+      sessions.pop();
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
+        if (activeSessionId && !sessions.some(s => s.id === activeSessionId)) {
+          activeSessionId = sessions[0].id;
+          localStorage.setItem(ACTIVE_KEY, activeSessionId);
+        }
+        return;
+      } catch (_2) {}
+    }
   }
 }
 
@@ -210,10 +218,10 @@ function getActiveSession() {
   return sessions.find(s => s.id === activeSessionId) || null;
 }
 
-function createNewSession(shouldCloseDrawer = true) {
-  const id = "s_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+function createNewSession(shouldCloseDrawer) {
+  const id = "s_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
   const newSession = {
-    id,
+    id: id,
     title: "Yeni sohbet",
     updatedAt: Date.now(),
     messages: [],
@@ -236,10 +244,14 @@ function selectSession(id) {
   closeDrawer();
 }
 
-function deleteSession(event, id) {
-  event.stopPropagation();
+function deleteSession(ev, id) {
+  if (ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+  }
   sessions = sessions.filter(s => s.id !== id);
-  if (!sessions.length) {
+  if (sessions.length === 0) {
+    activeSessionId = null;
     createNewSession(false);
     return;
   }
@@ -254,11 +266,13 @@ function deleteSession(event, id) {
 function openDrawer() {
   document.getElementById("drawer").classList.add("open");
   document.getElementById("drawer-backdrop").style.display = "block";
+  renderSessions();
 }
 
 function closeDrawer() {
   document.getElementById("drawer").classList.remove("open");
   document.getElementById("drawer-backdrop").style.display = "none";
+  document.getElementById("plus-menu").style.display = "none";
 }
 
 function renderSessions() {
@@ -267,17 +281,22 @@ function renderSessions() {
   sessions.forEach(s => {
     const item = document.createElement("div");
     item.className = "session-item" + (s.id === activeSessionId ? " active" : "");
-    item.onclick = () => selectSession(s.id);
+    item.addEventListener("click", function() {
+      selectSession(s.id);
+    });
 
     const title = document.createElement("div");
     title.className = "session-title";
-    title.textContent = s.title || "Yeni sohbet";
+    title.textContent = (s.title && s.title.trim()) ? s.title : "Yeni sohbet";
 
     const delBtn = document.createElement("button");
+    delBtn.type = "button";
     delBtn.className = "session-del";
-    delBtn.title = "Sil";
+    delBtn.title = "Sohbeti sil";
     delBtn.textContent = "🗑";
-    delBtn.onclick = (ev) => deleteSession(ev, s.id);
+    delBtn.addEventListener("click", function(ev) {
+      deleteSession(ev, s.id);
+    });
 
     item.appendChild(title);
     item.appendChild(delBtn);
@@ -294,10 +313,12 @@ function renderCurrentChat() {
     titleEl.textContent = "Webyapayzeka";
     return;
   }
-  titleEl.textContent = s.title || "Webyapayzeka";
-  (s.messages || []).forEach(m => {
+  titleEl.textContent = (s.title && s.title.trim()) ? s.title : "Webyapayzeka";
+  const msgs = Array.isArray(s.messages) ? s.messages : [];
+  msgs.forEach(m => {
     appendMessageDOM(m.role, m.text, m.meta || "");
   });
+  chat.scrollTop = chat.scrollHeight;
 }
 
 function togglePlusMenu() {
@@ -307,7 +328,8 @@ function togglePlusMenu() {
 
 function triggerInput(kind) {
   document.getElementById("plus-menu").style.display = "none";
-  document.getElementById("input-" + kind).click();
+  const el = document.getElementById("input-" + kind);
+  if (el) el.click();
 }
 
 function clearAttachment() {
@@ -317,13 +339,14 @@ function clearAttachment() {
 }
 
 function handleFileSelect(event) {
-  const file = event.target.files[0];
+  const file = event.target.files && event.target.files[0];
   if (!file) return;
 
   const reader = new FileReader();
-  if (file.type.startsWith("image/")) {
+  if (file.type && file.type.startsWith("image/")) {
     reader.onload = function(e) {
-      const base64Clean = e.target.result.split(",")[1];
+      const resultStr = String(e.target.result || "");
+      const base64Clean = resultStr.indexOf(",") >= 0 ? resultStr.split(",")[1] : resultStr;
       attachedData = {
         kind: "image",
         name: file.name,
@@ -338,7 +361,7 @@ function handleFileSelect(event) {
       attachedData = {
         kind: "text",
         name: file.name,
-        text: e.target.result
+        text: String(e.target.result || "")
       };
       showAttachment(file.name);
     };
@@ -352,7 +375,7 @@ function showAttachment(name) {
   document.getElementById("attachment-bar").style.display = "flex";
 }
 
-function appendMessageDOM(role, text, metaText = "") {
+function appendMessageDOM(role, text, metaText) {
   const chat = document.getElementById("chat");
   const div = document.createElement("div");
   div.className = "msg " + role;
@@ -367,13 +390,14 @@ function appendMessageDOM(role, text, metaText = "") {
   chat.scrollTop = chat.scrollHeight;
 }
 
-function recordMessage(role, text, metaText = "") {
+function recordMessage(role, text, metaText) {
   const s = getActiveSession();
   if (!s) return;
-  s.messages.push({ role, text, meta: metaText });
+  if (!Array.isArray(s.messages)) s.messages = [];
+  s.messages.push({ role: role, text: text, meta: metaText || "" });
   if (role === "user" && (!s.title || s.title === "Yeni sohbet")) {
-    const cleanTitle = text.replace(/\\[[^\\]]+\\]/g, "").trim() || text;
-    s.title = cleanTitle.slice(0, 36);
+    const cleanTitle = text.replace(/\[[^\]]+\]/g, "").trim() || text;
+    s.title = cleanTitle.slice(0, 38) || "Yeni sohbet";
     document.getElementById("current-title").textContent = s.title;
   }
   s.updatedAt = Date.now();
@@ -386,10 +410,17 @@ async function sendMsg() {
   const text = input.value.trim();
   if (!text && !attachedData) return;
 
-  const s = getActiveSession();
-  const userLabel = attachedData ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]") : text;
-  appendMessageDOM("user", userLabel);
-  recordMessage("user", userLabel);
+  let s = getActiveSession();
+  if (!s) {
+    createNewSession(false);
+    s = getActiveSession();
+  }
+
+  const userLabel = attachedData
+    ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]")
+    : text;
+  appendMessageDOM("user", userLabel, "");
+  recordMessage("user", userLabel, "");
 
   const currentAttachment = attachedData;
   const payload = {
@@ -413,25 +444,25 @@ async function sendMsg() {
       data = JSON.parse(rawText);
     } catch (_) {
       const errMsg = "Sunucu JSON dışı yanıt döndürdü (HTTP " + res.status + ").";
-      appendMessageDOM("bot", errMsg);
-      recordMessage("bot", errMsg);
+      appendMessageDOM("bot", errMsg, "");
+      recordMessage("bot", errMsg, "");
       return;
     }
 
     if (!res.ok || data.error) {
       const errMsg = "Hata: " + (data.error || ("HTTP " + res.status));
-      appendMessageDOM("bot", errMsg);
-      recordMessage("bot", errMsg);
+      appendMessageDOM("bot", errMsg, "");
+      recordMessage("bot", errMsg, "");
     } else {
       const meta = "Model: " + data.model;
       appendMessageDOM("bot", data.reply, meta);
       recordMessage("bot", data.reply, meta);
 
       if (s) {
-        const storedUserText = currentAttachment && currentAttachment.kind === "text"
-          ? ((text ? text + "\\n\\n" : "") + "[Dosya İçeriği - " + currentAttachment.name + "]:\\n" + currentAttachment.text)
+        const storedUserText = (currentAttachment && currentAttachment.kind === "text")
+          ? ((text ? text + "\n\n" : "") + "[Dosya İçeriği - " + currentAttachment.name + "]:\n" + currentAttachment.text)
           : (text || (currentAttachment ? "[Görsel: " + currentAttachment.name + "]" : ""));
-        s.turns = s.turns || [];
+        if (!Array.isArray(s.turns)) s.turns = [];
         s.turns.push({ role: "user", text: storedUserText });
         s.turns.push({ role: "model", text: data.reply });
         saveSessions();
@@ -439,8 +470,8 @@ async function sendMsg() {
     }
   } catch (err) {
     const errMsg = "Bağlantı hatası: " + err.message;
-    appendMessageDOM("bot", errMsg);
-    recordMessage("bot", errMsg);
+    appendMessageDOM("bot", errMsg, "");
+    recordMessage("bot", errMsg, "");
   }
 }
 
@@ -455,10 +486,23 @@ async function clearCurrentChat() {
     renderSessions();
     renderCurrentChat();
   }
-  await fetch("/clear", { method: "POST" });
+  try {
+    await fetch("/clear", { method: "POST" });
+  } catch (_) {}
 }
 
-loadSessions();
+(function initApp() {
+  sessions = safeLoadStorage();
+  const savedActive = localStorage.getItem(ACTIVE_KEY);
+  if (sessions.length === 0) {
+    createNewSession(false);
+  } else {
+    activeSessionId = sessions.some(s => s.id === savedActive) ? savedActive : sessions[0].id;
+    saveSessions();
+    renderSessions();
+    renderCurrentChat();
+  }
+})();
 </script>
 </body>
 </html>
