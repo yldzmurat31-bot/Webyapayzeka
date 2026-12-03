@@ -132,10 +132,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 </style>
 </head>
 <body>
-  <div id="drawer-backdrop" onclick="closeDrawer()"></div>
+  <div id="drawer-backdrop"></div>
   <aside id="drawer">
     <div class="drawer-top">
-      <button type="button" class="btn-new-chat" onclick="createNewSession(true)">+ Yeni sohbet</button>
+      <button type="button" id="btn-new-chat" class="btn-new-chat">+ Yeni sohbet</button>
     </div>
     <div class="drawer-section-title">Sohbetler</div>
     <div id="session-list"></div>
@@ -144,361 +144,401 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <div class="app-shell">
     <header>
       <div class="header-left">
-        <button type="button" class="btn btn-menu" onclick="openDrawer()" title="Sohbetler">☰</button>
+        <button type="button" id="btn-menu" class="btn btn-menu" title="Sohbetler">☰</button>
         <h1 id="current-title">Webyapayzeka</h1>
       </div>
-      <button type="button" class="btn btn-clear" onclick="clearCurrentChat()">Temizle</button>
+      <button type="button" id="btn-clear" class="btn btn-clear">Temizle</button>
     </header>
 
     <div id="chat"></div>
 
     <div id="plus-menu">
-      <button type="button" onclick="triggerInput('camera')">📷 Kamera</button>
-      <button type="button" onclick="triggerInput('gallery')">🖼️ Galeri</button>
-      <button type="button" onclick="triggerInput('file')">📄 Dosya</button>
+      <button type="button" id="opt-camera">📷 Kamera</button>
+      <button type="button" id="opt-gallery">🖼️ Galeri</button>
+      <button type="button" id="opt-file">📄 Dosya</button>
     </div>
 
-    <input type="file" id="input-camera" accept="image/*" capture="environment" style="display:none" onchange="handleFileSelect(event)" />
-    <input type="file" id="input-gallery" accept="image/*" style="display:none" onchange="handleFileSelect(event)" />
-    <input type="file" id="input-file" accept=".txt,.md,.csv,.json,.py,.html,.log" style="display:none" onchange="handleFileSelect(event)" />
+    <input type="file" id="input-camera" accept="image/*" capture="environment" style="display:none" />
+    <input type="file" id="input-gallery" accept="image/*" style="display:none" />
+    <input type="file" id="input-file" accept=".txt,.md,.csv,.json,.py,.html,.log" style="display:none" />
 
     <div id="attachment-bar">
       <span id="attachment-name"></span>
-      <button type="button" class="btn" style="padding:4px 8px;font-size:11px;background:#dc2626" onclick="clearAttachment()">Kaldır</button>
+      <button type="button" id="btn-remove-att" class="btn" style="padding:4px 8px;font-size:11px;background:#dc2626">Kaldır</button>
     </div>
 
     <footer>
-      <button type="button" class="btn btn-plus" onclick="togglePlusMenu()">+</button>
-      <input type="text" id="prompt" placeholder="Mesajını veya linkini yaz..." onkeydown="if(event.key==='Enter') sendMsg()" />
-      <button type="button" class="btn btn-send" onclick="sendMsg()">Gönder</button>
+      <button type="button" id="btn-plus" class="btn btn-plus">+</button>
+      <input type="text" id="prompt" placeholder="Mesajını veya linkini yaz..." />
+      <button type="button" id="btn-send" class="btn btn-send">Gönder</button>
     </footer>
   </div>
 
 <script>
-const STORAGE_KEY = "webyapayzeka_sessions_v2";
-const ACTIVE_KEY = "webyapayzeka_active_session_v2";
+(function() {
+  var STORAGE_KEY = "webyapayzeka_sessions_v3";
+  var ACTIVE_KEY = "webyapayzeka_active_session_v3";
 
-let attachedData = null;
-let sessions = [];
-let activeSessionId = null;
+  var attachedData = null;
+  var sessions = [];
+  var activeSessionId = null;
 
-function safeLoadStorage() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (_) {
-    return [];
-  }
-}
-
-function saveSessions() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
-    if (activeSessionId) {
-      localStorage.setItem(ACTIVE_KEY, activeSessionId);
-    }
-  } catch (_) {
-    // Depolama kotası aşılırsa en eski oturumdan itibaren kırpıp tekrar dene
-    while (sessions.length > 1) {
-      sessions.pop();
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
-        if (activeSessionId && !sessions.some(s => s.id === activeSessionId)) {
-          activeSessionId = sessions[0].id;
-          localStorage.setItem(ACTIVE_KEY, activeSessionId);
-        }
-        return;
-      } catch (_2) {}
-    }
-  }
-}
-
-function getActiveSession() {
-  return sessions.find(s => s.id === activeSessionId) || null;
-}
-
-function createNewSession(shouldCloseDrawer) {
-  const id = "s_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
-  const newSession = {
-    id: id,
-    title: "Yeni sohbet",
-    updatedAt: Date.now(),
-    messages: [],
-    turns: []
-  };
-  sessions.unshift(newSession);
-  activeSessionId = id;
-  saveSessions();
-  renderSessions();
-  renderCurrentChat();
-  if (shouldCloseDrawer) closeDrawer();
-}
-
-function selectSession(id) {
-  if (!sessions.some(s => s.id === id)) return;
-  activeSessionId = id;
-  saveSessions();
-  renderSessions();
-  renderCurrentChat();
-  closeDrawer();
-}
-
-function deleteSession(ev, id) {
-  if (ev) {
-    ev.preventDefault();
-    ev.stopPropagation();
-  }
-  sessions = sessions.filter(s => s.id !== id);
-  if (sessions.length === 0) {
-    activeSessionId = null;
-    createNewSession(false);
-    return;
-  }
-  if (activeSessionId === id) {
-    activeSessionId = sessions[0].id;
-  }
-  saveSessions();
-  renderSessions();
-  renderCurrentChat();
-}
-
-function openDrawer() {
-  document.getElementById("drawer").classList.add("open");
-  document.getElementById("drawer-backdrop").style.display = "block";
-  renderSessions();
-}
-
-function closeDrawer() {
-  document.getElementById("drawer").classList.remove("open");
-  document.getElementById("drawer-backdrop").style.display = "none";
-  document.getElementById("plus-menu").style.display = "none";
-}
-
-function renderSessions() {
-  const list = document.getElementById("session-list");
-  list.innerHTML = "";
-  sessions.forEach(s => {
-    const item = document.createElement("div");
-    item.className = "session-item" + (s.id === activeSessionId ? " active" : "");
-    item.addEventListener("click", function() {
-      selectSession(s.id);
-    });
-
-    const title = document.createElement("div");
-    title.className = "session-title";
-    title.textContent = (s.title && s.title.trim()) ? s.title : "Yeni sohbet";
-
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "session-del";
-    delBtn.title = "Sohbeti sil";
-    delBtn.textContent = "🗑";
-    delBtn.addEventListener("click", function(ev) {
-      deleteSession(ev, s.id);
-    });
-
-    item.appendChild(title);
-    item.appendChild(delBtn);
-    list.appendChild(item);
-  });
-}
-
-function renderCurrentChat() {
-  const s = getActiveSession();
-  const chat = document.getElementById("chat");
-  const titleEl = document.getElementById("current-title");
-  chat.innerHTML = "";
-  if (!s) {
-    titleEl.textContent = "Webyapayzeka";
-    return;
-  }
-  titleEl.textContent = (s.title && s.title.trim()) ? s.title : "Webyapayzeka";
-  const msgs = Array.isArray(s.messages) ? s.messages : [];
-  msgs.forEach(m => {
-    appendMessageDOM(m.role, m.text, m.meta || "");
-  });
-  chat.scrollTop = chat.scrollHeight;
-}
-
-function togglePlusMenu() {
-  const menu = document.getElementById("plus-menu");
-  menu.style.display = (menu.style.display === "flex") ? "none" : "flex";
-}
-
-function triggerInput(kind) {
-  document.getElementById("plus-menu").style.display = "none";
-  const el = document.getElementById("input-" + kind);
-  if (el) el.click();
-}
-
-function clearAttachment() {
-  attachedData = null;
-  document.getElementById("attachment-bar").style.display = "none";
-  document.getElementById("attachment-name").textContent = "";
-}
-
-function handleFileSelect(event) {
-  const file = event.target.files && event.target.files[0];
-  if (!file) return;
-
-  const reader = new FileReader();
-  if (file.type && file.type.startsWith("image/")) {
-    reader.onload = function(e) {
-      const resultStr = String(e.target.result || "");
-      const base64Clean = resultStr.indexOf(",") >= 0 ? resultStr.split(",")[1] : resultStr;
-      attachedData = {
-        kind: "image",
-        name: file.name,
-        mime_type: file.type || "image/jpeg",
-        data: base64Clean
-      };
-      showAttachment(file.name);
-    };
-    reader.readAsDataURL(file);
-  } else {
-    reader.onload = function(e) {
-      attachedData = {
-        kind: "text",
-        name: file.name,
-        text: String(e.target.result || "")
-      };
-      showAttachment(file.name);
-    };
-    reader.readAsText(file, "UTF-8");
-  }
-  event.target.value = "";
-}
-
-function showAttachment(name) {
-  document.getElementById("attachment-name").textContent = "Ekli: " + name;
-  document.getElementById("attachment-bar").style.display = "flex";
-}
-
-function appendMessageDOM(role, text, metaText) {
-  const chat = document.getElementById("chat");
-  const div = document.createElement("div");
-  div.className = "msg " + role;
-  div.textContent = text;
-  if (metaText) {
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    meta.textContent = metaText;
-    div.appendChild(meta);
-  }
-  chat.appendChild(div);
-  chat.scrollTop = chat.scrollHeight;
-}
-
-function recordMessage(role, text, metaText) {
-  const s = getActiveSession();
-  if (!s) return;
-  if (!Array.isArray(s.messages)) s.messages = [];
-  s.messages.push({ role: role, text: text, meta: metaText || "" });
-  if (role === "user" && (!s.title || s.title === "Yeni sohbet")) {
-    const cleanTitle = text.replace(/\[[^\]]+\]/g, "").trim() || text;
-    s.title = cleanTitle.slice(0, 38) || "Yeni sohbet";
-    document.getElementById("current-title").textContent = s.title;
-  }
-  s.updatedAt = Date.now();
-  saveSessions();
-  renderSessions();
-}
-
-async function sendMsg() {
-  const input = document.getElementById("prompt");
-  const text = input.value.trim();
-  if (!text && !attachedData) return;
-
-  let s = getActiveSession();
-  if (!s) {
-    createNewSession(false);
-    s = getActiveSession();
-  }
-
-  const userLabel = attachedData
-    ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]")
-    : text;
-  appendMessageDOM("user", userLabel, "");
-  recordMessage("user", userLabel, "");
-
-  const currentAttachment = attachedData;
-  const payload = {
-    message: text,
-    attachment: currentAttachment,
-    history: (s && Array.isArray(s.turns)) ? s.turns : []
-  };
-
-  input.value = "";
-  clearAttachment();
-
-  try {
-    const res = await fetch("/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-    const rawText = await res.text();
-    let data;
+  function safeGet(key) {
     try {
-      data = JSON.parse(rawText);
+      return window.localStorage.getItem(key);
     } catch (_) {
-      const errMsg = "Sunucu JSON dışı yanıt döndürdü (HTTP " + res.status + ").";
-      appendMessageDOM("bot", errMsg, "");
-      recordMessage("bot", errMsg, "");
+      return null;
+    }
+  }
+
+  function safeSet(key, val) {
+    try {
+      window.localStorage.setItem(key, val);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function loadSessionsFromStorage() {
+    var raw = safeGet(STORAGE_KEY);
+    if (!raw) return [];
+    try {
+      var parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveAll() {
+    var payload = JSON.stringify(sessions);
+    if (safeSet(STORAGE_KEY, payload)) {
+      if (activeSessionId) safeSet(ACTIVE_KEY, activeSessionId);
       return;
     }
-
-    if (!res.ok || data.error) {
-      const errMsg = "Hata: " + (data.error || ("HTTP " + res.status));
-      appendMessageDOM("bot", errMsg, "");
-      recordMessage("bot", errMsg, "");
-    } else {
-      const meta = "Model: " + data.model;
-      appendMessageDOM("bot", data.reply, meta);
-      recordMessage("bot", data.reply, meta);
-
-      if (s) {
-        const storedUserText = (currentAttachment && currentAttachment.kind === "text")
-          ? ((text ? text + "\n\n" : "") + "[Dosya İçeriği - " + currentAttachment.name + "]:\n" + currentAttachment.text)
-          : (text || (currentAttachment ? "[Görsel: " + currentAttachment.name + "]" : ""));
-        if (!Array.isArray(s.turns)) s.turns = [];
-        s.turns.push({ role: "user", text: storedUserText });
-        s.turns.push({ role: "model", text: data.reply });
-        saveSessions();
+    while (sessions.length > 1) {
+      sessions.pop();
+      if (safeSet(STORAGE_KEY, JSON.stringify(sessions))) {
+        if (activeSessionId && !sessions.some(function(s) { return s.id === activeSessionId; })) {
+          activeSessionId = sessions[0].id;
+        }
+        if (activeSessionId) safeSet(ACTIVE_KEY, activeSessionId);
+        return;
       }
     }
-  } catch (err) {
-    const errMsg = "Bağlantı hatası: " + err.message;
-    appendMessageDOM("bot", errMsg, "");
-    recordMessage("bot", errMsg, "");
   }
-}
 
-async function clearCurrentChat() {
-  const s = getActiveSession();
-  if (s) {
-    s.messages = [];
-    s.turns = [];
-    s.title = "Yeni sohbet";
-    s.updatedAt = Date.now();
-    saveSessions();
+  function getActiveSession() {
+    for (var i = 0; i < sessions.length; i++) {
+      if (sessions[i].id === activeSessionId) return sessions[i];
+    }
+    return null;
+  }
+
+  function createNewSession(closeAfter) {
+    var id = "s_" + Date.now() + "_" + Math.floor(Math.random() * 100000);
+    var item = {
+      id: id,
+      title: "Yeni sohbet",
+      updatedAt: Date.now(),
+      messages: [],
+      turns: []
+    };
+    sessions.unshift(item);
+    activeSessionId = id;
+    saveAll();
+    renderSessions();
+    renderCurrentChat();
+    if (closeAfter) closeDrawer();
+  }
+
+  function selectSession(id) {
+    activeSessionId = id;
+    saveAll();
+    renderSessions();
+    renderCurrentChat();
+    closeDrawer();
+  }
+
+  function deleteSession(ev, id) {
+    if (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+    sessions = sessions.filter(function(s) { return s.id !== id; });
+    if (sessions.length === 0) {
+      activeSessionId = null;
+      createNewSession(false);
+      return;
+    }
+    if (activeSessionId === id) {
+      activeSessionId = sessions[0].id;
+    }
+    saveAll();
     renderSessions();
     renderCurrentChat();
   }
-  try {
-    await fetch("/clear", { method: "POST" });
-  } catch (_) {}
-}
 
-(function initApp() {
-  sessions = safeLoadStorage();
-  const savedActive = localStorage.getItem(ACTIVE_KEY);
+  function openDrawer() {
+    document.getElementById("drawer").classList.add("open");
+    document.getElementById("drawer-backdrop").style.display = "block";
+    renderSessions();
+  }
+
+  function closeDrawer() {
+    document.getElementById("drawer").classList.remove("open");
+    document.getElementById("drawer-backdrop").style.display = "none";
+    document.getElementById("plus-menu").style.display = "none";
+  }
+
+  function renderSessions() {
+    var list = document.getElementById("session-list");
+    list.innerHTML = "";
+    for (var i = 0; i < sessions.length; i++) {
+      (function(s) {
+        var row = document.createElement("div");
+        row.className = "session-item" + (s.id === activeSessionId ? " active" : "");
+        row.onclick = function() { selectSession(s.id); };
+
+        var title = document.createElement("div");
+        title.className = "session-title";
+        title.textContent = (s.title && s.title.trim()) ? s.title : "Yeni sohbet";
+
+        var del = document.createElement("button");
+        del.type = "button";
+        del.className = "session-del";
+        del.textContent = "🗑";
+        del.onclick = function(ev) { deleteSession(ev, s.id); };
+
+        row.appendChild(title);
+        row.appendChild(del);
+        list.appendChild(row);
+      })(sessions[i]);
+    }
+  }
+
+  function appendMessageDOM(role, text, metaText) {
+    var chat = document.getElementById("chat");
+    var div = document.createElement("div");
+    div.className = "msg " + role;
+    div.textContent = text;
+    if (metaText) {
+      var meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = metaText;
+      div.appendChild(meta);
+    }
+    chat.appendChild(div);
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  function renderCurrentChat() {
+    var s = getActiveSession();
+    var chat = document.getElementById("chat");
+    var titleEl = document.getElementById("current-title");
+    chat.innerHTML = "";
+    if (!s) {
+      titleEl.textContent = "Webyapayzeka";
+      return;
+    }
+    titleEl.textContent = (s.title && s.title.trim()) ? s.title : "Webyapayzeka";
+    var msgs = Array.isArray(s.messages) ? s.messages : [];
+    for (var i = 0; i < msgs.length; i++) {
+      appendMessageDOM(msgs[i].role, msgs[i].text, msgs[i].meta || "");
+    }
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  function recordMessage(role, text, metaText) {
+    var s = getActiveSession();
+    if (!s) return;
+    if (!Array.isArray(s.messages)) s.messages = [];
+    s.messages.push({ role: role, text: text, meta: metaText || "" });
+    if (role === "user" && (!s.title || s.title === "Yeni sohbet")) {
+      var clean = text.replace(/\[[^\]]+\]/g, "").trim() || text;
+      s.title = clean.slice(0, 38) || "Yeni sohbet";
+      document.getElementById("current-title").textContent = s.title;
+    }
+    s.updatedAt = Date.now();
+    saveAll();
+    renderSessions();
+  }
+
+  function togglePlusMenu() {
+    var menu = document.getElementById("plus-menu");
+    menu.style.display = (menu.style.display === "flex") ? "none" : "flex";
+  }
+
+  function triggerInput(kind) {
+    document.getElementById("plus-menu").style.display = "none";
+    var el = document.getElementById("input-" + kind);
+    if (el) el.click();
+  }
+
+  function clearAttachment() {
+    attachedData = null;
+    document.getElementById("attachment-bar").style.display = "none";
+    document.getElementById("attachment-name").textContent = "";
+  }
+
+  function showAttachment(name) {
+    document.getElementById("attachment-name").textContent = "Ekli: " + name;
+    document.getElementById("attachment-bar").style.display = "flex";
+  }
+
+  function handleFileSelect(event) {
+    var file = event.target.files && event.target.files[0];
+    if (!file) return;
+    var reader = new FileReader();
+    if (file.type && file.type.indexOf("image/") === 0) {
+      reader.onload = function(e) {
+        var resStr = String(e.target.result || "");
+        var idx = resStr.indexOf(",");
+        var b64 = idx >= 0 ? resStr.slice(idx + 1) : resStr;
+        attachedData = {
+          kind: "image",
+          name: file.name,
+          mime_type: file.type || "image/jpeg",
+          data: b64
+        };
+        showAttachment(file.name);
+      };
+      reader.readAsDataURL(file);
+    } else {
+      reader.onload = function(e) {
+        attachedData = {
+          kind: "text",
+          name: file.name,
+          text: String(e.target.result || "")
+        };
+        showAttachment(file.name);
+      };
+      reader.readAsText(file, "UTF-8");
+    }
+    event.target.value = "";
+  }
+
+  function sendMsg() {
+    var input = document.getElementById("prompt");
+    var text = input.value.trim();
+    if (!text && !attachedData) return;
+
+    var s = getActiveSession();
+    if (!s) {
+      createNewSession(false);
+      s = getActiveSession();
+    }
+
+    var userLabel = attachedData
+      ? (text ? text + " [" + attachedData.name + "]" : "[" + attachedData.name + "]")
+      : text;
+
+    appendMessageDOM("user", userLabel, "");
+    recordMessage("user", userLabel, "");
+
+    var currentAtt = attachedData;
+    var payload = {
+      message: text,
+      attachment: currentAtt,
+      history: (s && Array.isArray(s.turns)) ? s.turns : []
+    };
+
+    input.value = "";
+    clearAttachment();
+
+    fetch("/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    })
+    .then(function(res) {
+      return res.text().then(function(rawText) {
+        return { status: res.status, ok: res.ok, rawText: rawText };
+      });
+    })
+    .then(function(obj) {
+      var data;
+      try {
+        data = JSON.parse(obj.rawText);
+      } catch (_) {
+        var err1 = "Sunucu JSON dışı yanıt döndürdü (HTTP " + obj.status + ").";
+        appendMessageDOM("bot", err1, "");
+        recordMessage("bot", err1, "");
+        return;
+      }
+
+      if (!obj.ok || data.error) {
+        var err2 = "Hata: " + (data.error || ("HTTP " + obj.status));
+        appendMessageDOM("bot", err2, "");
+        recordMessage("bot", err2, "");
+      } else {
+        var meta = "Model: " + data.model;
+        appendMessageDOM("bot", data.reply, meta);
+        recordMessage("bot", data.reply, meta);
+
+        if (s) {
+          var storedUserText = (currentAtt && currentAtt.kind === "text")
+            ? ((text ? text + "\n\n" : "") + "[Dosya İçeriği - " + currentAtt.name + "]:\n" + currentAtt.text)
+            : (text || (currentAtt ? "[Görsel: " + currentAtt.name + "]" : ""));
+          if (!Array.isArray(s.turns)) s.turns = [];
+          s.turns.push({ role: "user", text: storedUserText });
+          s.turns.push({ role: "model", text: data.reply });
+          saveAll();
+        }
+      }
+    })
+    .catch(function(err) {
+      var err3 = "Bağlantı hatası: " + (err && err.message ? err.message : String(err));
+      appendMessageDOM("bot", err3, "");
+      recordMessage("bot", err3, "");
+    });
+  }
+
+  function clearCurrentChat() {
+    var s = getActiveSession();
+    if (s) {
+      s.messages = [];
+      s.turns = [];
+      s.title = "Yeni sohbet";
+      s.updatedAt = Date.now();
+      saveAll();
+      renderSessions();
+      renderCurrentChat();
+    }
+    fetch("/clear", { method: "POST" }).catch(function() {});
+  }
+
+  document.getElementById("drawer-backdrop").onclick = closeDrawer;
+  document.getElementById("btn-new-chat").onclick = function() { createNewSession(true); };
+  document.getElementById("btn-menu").onclick = openDrawer;
+  document.getElementById("btn-clear").onclick = clearCurrentChat;
+  document.getElementById("btn-plus").onclick = togglePlusMenu;
+  document.getElementById("opt-camera").onclick = function() { triggerInput("camera"); };
+  document.getElementById("opt-gallery").onclick = function() { triggerInput("gallery"); };
+  document.getElementById("opt-file").onclick = function() { triggerInput("file"); };
+  document.getElementById("btn-remove-att").onclick = clearAttachment;
+  document.getElementById("btn-send").onclick = sendMsg;
+
+  document.getElementById("input-camera").onchange = handleFileSelect;
+  document.getElementById("input-gallery").onchange = handleFileSelect;
+  document.getElementById("input-file").onchange = handleFileSelect;
+
+  document.getElementById("prompt").onkeydown = function(ev) {
+    if (ev && ev.key === "Enter") {
+      ev.preventDefault();
+      sendMsg();
+    }
+  };
+
+  sessions = loadSessionsFromStorage();
+  var savedActive = safeGet(ACTIVE_KEY);
   if (sessions.length === 0) {
     createNewSession(false);
   } else {
-    activeSessionId = sessions.some(s => s.id === savedActive) ? savedActive : sessions[0].id;
-    saveSessions();
+    var exists = sessions.some(function(s) { return s.id === savedActive; });
+    activeSessionId = exists ? savedActive : sessions[0].id;
+    saveAll();
     renderSessions();
     renderCurrentChat();
   }
@@ -627,3 +667,4 @@ def chat():
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
+        
