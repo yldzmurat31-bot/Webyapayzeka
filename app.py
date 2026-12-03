@@ -9,6 +9,7 @@ from google import genai
 from google.genai import types
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB istek limiti
 
 api_key = os.environ.get("GEMINI_API_KEY")
 client = genai.Client(api_key=api_key) if api_key else None
@@ -25,6 +26,7 @@ PRO_MODELS = [
     "gemini-2.5-pro",
 ]
 
+MAX_HISTORY_TOKENS = 850_000  # ~1.000.000 token bağlam penceresi için güvenli sohbet bütçesi
 HISTORY = []
 
 HTML_TEMPLATE = """
@@ -155,11 +157,11 @@ function handleFileSelect(event) {
       attachedData = {
         kind: "text",
         name: file.name,
-        text: e.target.result.slice(0, 15000)
+        text: e.target.result
       };
       showAttachment(file.name);
     };
-    reader.readAsText(file);
+    reader.readAsText(file, "UTF-8");
   }
   event.target.value = "";
 }
@@ -257,6 +259,20 @@ def fetch_url_summary(url: str) -> str:
     except Exception as e:
         return f"\n\n[Bağlantı Okunamadı - {url}: {str(e)}]"
 
+def estimate_tokens(contents_list) -> int:
+    total_chars = 0
+    for item in contents_list:
+        for p in getattr(item, "parts", []) or []:
+            if getattr(p, "text", None):
+                total_chars += len(p.text)
+            elif getattr(p, "inline_data", None) and getattr(p.inline_data, "data", None):
+                total_chars += len(p.inline_data.data) // 2
+    return max(1, total_chars // 3)
+
+def trim_history_to_budget(max_tokens: int = MAX_HISTORY_TOKENS):
+    while len(HISTORY) > 2 and estimate_tokens(HISTORY) > max_tokens:
+        del HISTORY[:2]
+
 @app.route("/")
 def index():
     return render_template_string(HTML_TEMPLATE)
@@ -286,28 +302,31 @@ def chat():
                 enriched_text += fetch_url_summary(u)
 
         parts = []
+        history_user_parts = []
+
         if attachment and isinstance(attachment, dict):
             kind = attachment.get("kind")
             if kind == "image" and attachment.get("data"):
                 try:
                     raw_bytes = base64.b64decode(attachment["data"])
-                    parts.append(
-                        types.Part.from_bytes(
-                            data=raw_bytes,
-                            mime_type=attachment.get("mime_type") or "image/jpeg"
-                        )
-                    )
+                    mime = attachment.get("mime_type") or "image/jpeg"
+                    img_part = types.Part.from_bytes(data=raw_bytes, mime_type=mime)
+                    parts.append(img_part)
+                    history_user_parts.append(img_part)
                 except Exception as e:
                     return jsonify({"error": f"Görsel işlenemedi: {str(e)}"}), 400
             elif kind == "text" and attachment.get("text"):
-                enriched_text += f"\n\n[Dosya İçeriği - {attachment.get('name', 'dosya')}]:\n{attachment['text']}"
+                file_block = f"\n\n[Dosya İçeriği - {attachment.get('name', 'dosya')}]:\n{attachment['text']}"
+                enriched_text += file_block
 
         if enriched_text:
             parts.append(types.Part.from_text(text=enriched_text))
+            history_user_parts.append(types.Part.from_text(text=enriched_text))
 
         if not parts:
             return jsonify({"error": "Boş mesaj gönderilemez."}), 400
 
+        trim_history_to_budget(MAX_HISTORY_TOKENS)
         contents = list(HISTORY)
         contents.append(types.Content(role="user", parts=parts))
 
@@ -319,10 +338,9 @@ def chat():
                     contents=contents,
                 )
                 reply_text = response.text or "Yanıt üretilemedi."
-                HISTORY.append(types.Content(role="user", parts=[types.Part.from_text(text=user_msg or "[Ek]")]))
+                HISTORY.append(types.Content(role="user", parts=history_user_parts))
                 HISTORY.append(types.Content(role="model", parts=[types.Part.from_text(text=reply_text)]))
-                if len(HISTORY) > 12:
-                    del HISTORY[:-12]
+                trim_history_to_budget(MAX_HISTORY_TOKENS)
                 return jsonify({"reply": reply_text, "model": model_name})
             except Exception as e:
                 last_error = str(e)
