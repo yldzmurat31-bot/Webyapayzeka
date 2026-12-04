@@ -1,5 +1,0 @@
-﻿flask
-gunicorn
-google-genai
-requests
-beautifulsoup4
